@@ -9,7 +9,7 @@
 set -euo pipefail
 
 REPO=${MURAL_REPO:-https://github.com/dork40/mural}
-BRANCH=${MURAL_BRANCH:-main}
+REF=${MURAL_REF:-${MURAL_BRANCH:-}}   # empty = the latest tagged release
 APP=${XDG_DATA_HOME:-$HOME/.local/share}/mural/app
 BIN=$HOME/.local/bin
 AUTOSTART=${XDG_CONFIG_HOME:-$HOME/.config}/autostart/mural.desktop
@@ -96,7 +96,24 @@ if [[ -n $here && -f $here/mural/daemon.py ]]; then
 else
     say "Downloading Mural"
     tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-    curl -fsSL "$REPO/archive/refs/heads/$BRANCH.tar.gz" | tar -xz -C "$tmp" --strip-components=1
+    api=https://api.github.com/repos/${REPO#https://github.com/}
+    sums=""
+    if [[ -z $REF ]]; then
+        rel=$(curl -fsSL "$api/releases/latest") || die "couldn't look up the latest Mural release"
+        REF=$(grep -o '"tag_name": *"[^"]*"' <<<"$rel" | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+        [[ -n $REF ]] || die "couldn't find the latest Mural release"
+        sums=$(grep -o 'https://[^"]*/SHA256SUMS"' <<<"$rel" | head -1 | tr -d '"' || true)
+    fi
+    # resolve the tag/branch to a commit so the download can't change under us
+    sha=$(curl -fsSL "$api/commits/$REF" -H 'Accept: application/vnd.github.sha' 2>/dev/null || true)
+    [[ $sha =~ ^[0-9a-f]{40}$ ]] || die "couldn't resolve Mural $REF to a commit"
+    note "$REF ($sha)"
+    curl -fsSL -o "$tmp/src.tar.gz" "$REPO/archive/$sha.tar.gz"
+    if [[ -n $sums ]]; then
+        want=$(curl -fsSL "$sums" | awk -v f="mural-$REF.tar.gz" '$2==f || $2=="*"f {print $1}')
+        [[ -n $want ]] && { echo "$want  $tmp/src.tar.gz" | sha256sum -c --quiet - || die "checksum mismatch, not installing"; }
+    fi
+    tar -xzf "$tmp/src.tar.gz" -C "$tmp" --strip-components=1; rm -f "$tmp/src.tar.gz"
     src=$tmp
 fi
 
