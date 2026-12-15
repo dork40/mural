@@ -25,35 +25,25 @@ Live wallpapers for Linux: animated wallpapers, videos and pictures, on your des
 
 ## Install
 
-**Arch and Arch-based** (from the signed [dork40 pacman repo](https://github.com/dork40/arch-repo)):
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/dork40/arch-repo/main/setup.sh | bash
-sudo pacman -S mural
-```
-
-Updates then come with `sudo pacman -Syu`. The shortcut `curl -sL dork40.github.io/mural | bash`
-does the same two steps.
-
-**Fedora, Ubuntu, Debian, openSUSE:**
+One command for Arch, Fedora, Ubuntu, Debian and openSUSE (run it again to update):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/dork40/mural/main/install.sh | bash
 ```
 
-This installs the libraries Mural needs from your distro's own repos, puts Mural in `~/.local`,
+Like to read a script first? [install.sh](install.sh) is commented at the top.
+
+It installs the libraries Mural needs from your distro's own repos, puts Mural in `~/.local`,
 adds a small helper to `/usr/lib/mural` for the login screen, and starts Mural with your
 desktop. `install.sh --uninstall` removes it again (your wallpapers and settings are kept).
+Then open **Mural** from your app menu.
 
-**Prefer to read the script first?**
+**On Arch, prefer pacman?** Mural is also in the signed [dork40 pacman repo](https://github.com/dork40/arch-repo),
+so updates come with `sudo pacman -Syu`:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/dork40/mural/main/install.sh
-less install.sh
-bash install.sh
+curl -sL dork40.github.io/mural | bash
 ```
-
-Then open **Mural** from your app menu.
 
 ## Using it
 
