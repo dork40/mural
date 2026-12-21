@@ -15,6 +15,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import config, const, jobs, library, palette, thumbs  # noqa: E402
 from .cli import daemon_action, daemon_running, read_status, start_daemon  # noqa: E402
+from .watch import DaemonWatch  # noqa: E402
 
 log = logging.getLogger(__name__)
 
@@ -141,8 +142,8 @@ def apply(ref, screen=ALL_SCREENS):
 
 
 def status_text(status):
-    """(dot css class, sentence) for the line under the header."""
-    if not status or not daemon_running():
+    """(dot css class, sentence) for the line under the header. No status means the daemon is off."""
+    if not status:
         return "off", "Off · your normal wallpaper is showing"
     if status.get("error"):
         return "off", f"Mural can't run here: {status['error']}"
@@ -375,6 +376,7 @@ class Window(Adw.ApplicationWindow):
 
         self.build_grid()
         self.refresh_screens()
+        self.daemon = DaemonWatch(daemon_running(), self.refresh_status)   # also notices a crash
         self.refresh_status()
         self._watches = []
         for path in (const.STATUS_PATH, const.CONFIG_PATH):
@@ -387,9 +389,9 @@ class Window(Adw.ApplicationWindow):
         const.USER_WALLPAPERS.mkdir(parents=True, exist_ok=True)
         mon = lib_dir.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
         mon.set_rate_limit(500)
-        mon.connect("changed", lambda *_: GLib.idle_add(self.build_grid))
+        mon.connect("changed", lambda *_: GLib.idle_add(self._on_library_changed))
         self._watches.append(mon)
-        GLib.timeout_add_seconds(3, self._poll)      # notices the daemon stopping or crashing
+        self.connect("notify::is-active", lambda *_: self.is_active() and self.refresh_status())
 
     def toast(self, text, timeout=3):
         self.toasts.add_toast(Adw.Toast(title=text, timeout=timeout))
@@ -545,7 +547,7 @@ class Window(Adw.ApplicationWindow):
         self.mark_current()
 
     def refresh_status(self):
-        running = daemon_running()
+        running = self.daemon.running
         st = read_status() if running else None
         cls, text = status_text(st)
         self.power.handler_block(self._power_sig)          # reflect the real state without re-triggering
@@ -572,9 +574,10 @@ class Window(Adw.ApplicationWindow):
         self.mark_current()
         return False
 
-    def _poll(self):
-        self.refresh_status()
-        return True
+    def _on_library_changed(self):
+        self.build_grid()
+        self.refresh_status()          # the wallpaper that's playing may be the one that went away
+        return False
 
 
 # -- preferences ---------------------------------------------------------------------------------
