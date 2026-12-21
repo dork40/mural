@@ -1,12 +1,8 @@
 """~/.config/mural/config.json: what plays where, and when Mural pauses itself."""
 import json
-import logging
 import os
-import tempfile
 
 from . import const
-
-log = logging.getLogger(__name__)
 
 DEFAULTS = {
     "wallpaper": "shader:aurora",  # used on every screen without its own choice
@@ -55,12 +51,14 @@ def load(path=None):
     except FileNotFoundError:
         return clean({})
     except (OSError, ValueError) as e:
-        log.warning("config %s unreadable (%s): using defaults", path, e)
+        import logging      # only needed here, and it adds ~15 ms to every `mural` command
+        logging.getLogger(__name__).warning("config %s unreadable (%s): using defaults", path, e)
         return clean({})
 
 
 def save(cfg, path=None):
     """Write atomically, so a crash never leaves half a config."""
+    import tempfile
     path = path or const.CONFIG_PATH
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".config-", suffix=".json")

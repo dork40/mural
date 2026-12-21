@@ -2,7 +2,6 @@
 import argparse
 import json
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -43,6 +42,7 @@ def daemon_action(name):
 
 
 def start_daemon(wait=6.0):
+    import subprocess
     if daemon_running():
         return True
     log_path = const.STATE_DIR / "daemon.log"
