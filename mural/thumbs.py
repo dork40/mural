@@ -6,6 +6,7 @@ Everything here is safe to call from a worker thread; it returns a file path or 
 import hashlib
 import logging
 import os
+import threading
 from pathlib import Path
 
 from . import const
@@ -14,6 +15,15 @@ log = logging.getLogger(__name__)
 
 WIDTH = 480
 THUMB_DIR = const.CACHE_DIR / "thumbs"
+_gst_lock = threading.Lock()
+
+
+def init_gst(Gst):
+    """Gst.init, once. is_initialized() is already true while another thread is still loading the
+    plugins, and using GStreamer at that moment fails with 'no element "uridecodebin"'."""
+    with _gst_lock:
+        if not Gst.is_initialized():
+            Gst.init(None)
 
 
 def cache_path(path):
@@ -33,11 +43,16 @@ def thumbnail(path, kind):
     if out.exists():
         return out
     THUMB_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(f".{os.getpid()}-{threading.get_ident()}.part")
     try:
-        ok = _video(path, out) if kind == "video" else _image(path, out)
+        ok = _video(path, tmp) if kind == "video" else _image(path, tmp)
+        if ok:
+            os.replace(tmp, out)       # only a finished picture gets the name the cache looks for
     except Exception as e:  # noqa: BLE001 - a broken file just gets no thumbnail
         log.info("no thumbnail for %s: %s", path, e)
         ok = False
+    finally:
+        tmp.unlink(missing_ok=True)
     return out if ok else None
 
 
@@ -63,8 +78,7 @@ def _video(path, out):
     import gi
     gi.require_version("Gst", "1.0")
     from gi.repository import Gst
-    if not Gst.is_initialized():
-        Gst.init(None)
+    init_gst(Gst)
     uri = Gst.filename_to_uri(os.path.abspath(str(path)))
     pipe = Gst.parse_launch(
         f'uridecodebin uri="{uri}" caps=video/x-raw(ANY) ! videoconvert ! videoscale ! '
