@@ -13,13 +13,15 @@ gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import config, const, library, palette, thumbs  # noqa: E402
+from . import config, const, jobs, library, palette, thumbs  # noqa: E402
 from .cli import daemon_action, daemon_running, read_status, start_daemon  # noqa: E402
 
 log = logging.getLogger(__name__)
 
 APP_ID = const.APP_ID
 ALL_SCREENS = "*"
+THUMB_JOBS = jobs.Workers(3)      # each video thumbnail is a whole GStreamer pipeline
+FETCH_JOBS = jobs.Workers(3)      # preview downloads, kept apart so a slow network never holds up local files
 AUTOSTART = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart" / "mural.desktop"
 
 REASONS = {
@@ -218,10 +220,10 @@ class Card(Gtk.Button):
         pic = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True)
         self.frame.set_child(pic)
 
-        def work():
-            path = thumbs.thumbnail(self.wp.path, self.wp.kind)
+        def done(path):
             GLib.idle_add(lambda: path and pic.set_filename(str(path)) and False)
-        threading.Thread(target=work, daemon=True).start()
+        wp = self.wp
+        THUMB_JOBS.submit(wp.path, lambda: thumbs.thumbnail(wp.path, wp.kind), done)
 
     def _menu(self, gesture, _n, x, y):
         pop = Gtk.PopoverMenu.new_from_model(self.window.card_menu(self.wp))
@@ -269,11 +271,13 @@ class DownloadCard(Gtk.Button):
         self.connect("clicked", lambda *_: self.start())
         self.busy = False
 
-        def thumb():
+        def fetch():
             from . import catalog
-            path = catalog.thumbnail(clip)
+            return catalog.thumbnail(clip)
+
+        def done(path):
             GLib.idle_add(lambda: path and self.pic.set_filename(str(path)) and False)
-        threading.Thread(target=thumb, daemon=True).start()
+        FETCH_JOBS.submit(clip.file, fetch, done)
 
     def start(self):
         if self.busy:

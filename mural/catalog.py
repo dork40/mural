@@ -2,6 +2,7 @@
 4K footage of Earth from the Space Station. Hosted on Mural's GitHub releases."""
 import hashlib
 import os
+import threading
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -86,10 +87,14 @@ def thumbnail(clip):
     if out.exists():
         return out
     out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(f".{os.getpid()}-{threading.get_ident()}.part")
     try:
         req = urllib.request.Request(clip.thumb_url, headers={"User-Agent": f"Mural/{const.VERSION}"})
         with urllib.request.urlopen(req, timeout=20) as r:
-            out.write_bytes(r.read())
+            tmp.write_bytes(r.read())
+        os.replace(tmp, out)           # never leave half a picture under the cached name
         return out
     except OSError:
         return None
+    finally:
+        tmp.unlink(missing_ok=True)
