@@ -28,6 +28,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gst, Gtk  # noqa: E402
 
 from . import shaderlib  # noqa: E402
+from .thumbs import init_gst  # noqa: E402
 
 log = logging.getLogger(__name__)
 
@@ -234,8 +235,7 @@ class VideoView(Gtk.Picture):
 
     def __init__(self, path):
         super().__init__(content_fit=Gtk.ContentFit.COVER, can_shrink=True, hexpand=True, vexpand=True)
-        if not Gst.is_initialized():
-            Gst.init(None)
+        init_gst(Gst)
         self.path = str(path)
         self.error = None
         self._want_playing = True
