@@ -26,7 +26,10 @@ mode, log = Path(os.environ["HOME"], "mode").read_text(), open(Path(os.environ["
 print("spawned", file=log)
 if mode == "crash":
     sys.exit(1)
-time.sleep(10 if mode == "hang" else 1.5)
+if mode == "hang":
+    time.sleep(10)
+    sys.exit(1)             # the test is over by now; going on would leave this process running for good
+time.sleep(1.5)
 from gi.repository import Gio
 app = Gio.Application(application_id={const.DAEMON_ID!r})
 status = Path({str(const.STATUS_PATH)!r})
