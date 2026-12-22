@@ -239,13 +239,49 @@ def drive_start(win):
         assert toasts == ["Mural couldn't start on this desktop"]
 
 
+CLIPS = {f"clip-{i:02}.webm": (i % 3 * 100 + 25, i // 3 % 3 * 100 + 25, i // 9 * 100 + 25) for i in range(24)}
+
+
+def make_clips():
+    """24 short videos, each one its own plain colour."""
+    const.ensure_dirs()
+    pipes = []
+    for name, (r, g, b) in CLIPS.items():
+        pipes += (f"videotestsrc num-buffers=20 pattern=solid-color foreground-color={0xff << 24 | r << 16 | g << 8 | b} "
+                  "! video/x-raw,width=320,height=180,framerate=10/1 ! vp8enc deadline=1 ! webmmux "
+                  f"! filesink location={const.USER_WALLPAPERS / name}").split()
+    # its own plugin list, so the window still starts without one, like the first time on a new computer
+    subprocess.run(["gst-launch-1.0", "-q", *pipes], check=True, timeout=60,
+                   env=os.environ | {"GST_REGISTRY": str(Path(os.environ["HOME"], "clips-registry"))})
+
+
+def drive_thumbs(win):
+    """Every video gets its picture, and its own one."""
+    from gi.repository import GdkPixbuf
+    pics = {c.wp.path.name: c.frame.get_child() for c in win.cards if c.wp.kind == "video"}
+    assert pics.keys() == CLIPS.keys()
+
+    def shown():
+        return [name for name, pic in pics.items() if pic.get_paintable()]
+    start = time.monotonic()
+    while len(shown()) < len(pics) and time.monotonic() - start < 30:
+        spin(0.05)
+    print(f"{len(shown())} of {len(pics)} thumbnails after {time.monotonic() - start:.1f} s")
+    assert len(shown()) == len(pics), f"no picture for {sorted(pics.keys() - shown())}"
+    for name, pic in pics.items():
+        got = GdkPixbuf.Pixbuf.new_from_file(pic.get_file().get_path()).get_pixels()[:3]
+        assert all(abs(a - b) < 25 for a, b in zip(got, CLIPS[name])), f"{name} shows {tuple(got)}, not {CLIPS[name]}"
+
+
 def main():
+    if "thumbs" in sys.argv:
+        make_clips()
     app = gui.App()
     result = [1]
 
     def go():
         try:
-            (drive_start if "start" in sys.argv else drive)(app.window)
+            (drive_start if "start" in sys.argv else drive_thumbs if "thumbs" in sys.argv else drive)(app.window)
             result[0] = 0
             print("window ok")
         except BaseException:  # noqa: BLE001

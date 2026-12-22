@@ -66,3 +66,10 @@ def test_window_follows_the_daemon_without_polling(session):
 
 def test_window_keeps_working_while_the_daemon_starts(session):
     drive(session, "start")
+
+
+def test_every_video_gets_its_thumbnail(session):
+    if not shutil.which("gst-launch-1.0"):
+        assert not os.environ.get("CI"), "CI must run this, but has no gst-launch-1.0"
+        pytest.skip("needs gst-launch-1.0")
+    drive(session, "thumbs")
