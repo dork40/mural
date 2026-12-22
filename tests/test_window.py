@@ -54,7 +54,15 @@ def session():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def test_window_follows_the_daemon_without_polling(session):
-    r = subprocess.run(["dbus-run-session", "--", sys.executable, str(HERE / "window_drive.py")], env=session,
+def drive(session, *args):
+    r = subprocess.run(["dbus-run-session", "--", sys.executable, str(HERE / "window_drive.py"), *args], env=session,
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 0 and "window ok" in r.stdout, r.stdout + r.stderr
+
+
+def test_window_follows_the_daemon_without_polling(session):
+    drive(session)
+
+
+def test_window_keeps_working_while_the_daemon_starts(session):
+    drive(session, "start")
