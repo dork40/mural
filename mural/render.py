@@ -7,20 +7,7 @@ import logging
 import os
 import time
 
-os.environ.setdefault("PYOPENGL_PLATFORM", "egl")   # GTK4 renders through EGL on Wayland and X11
-
-import logging  # noqa: E402
-
-import OpenGL  # noqa: E402
-
-logging.getLogger("OpenGL.plugins").setLevel(logging.ERROR)   # optional numpy support: not needed
-
-# PyOpenGL checks glGetError after every call by default, which stalls the GPU each frame.
-# Shader build errors are still caught through the compile/link status checks below.
-OpenGL.ERROR_CHECKING = os.environ.get("MURAL_GL_DEBUG") == "1"
-OpenGL.ERROR_LOGGING = False
-
-import gi  # noqa: E402
+import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gst", "1.0")
@@ -116,7 +103,7 @@ class ShaderView(Gtk.GLArea):
             self.error = str(area.get_error())
             log.error("no OpenGL context: %s", self.error)
             return
-        from OpenGL import GL
+        from . import gl as GL
         use_es = area.get_context().get_use_es()
         try:
             self._prog = _link(GL, shaderlib.vertex_source(use_es), shaderlib.fragment_source(self.source, use_es))
@@ -132,7 +119,7 @@ class ShaderView(Gtk.GLArea):
         area.make_current()
         if area.get_error() is not None:
             return
-        from OpenGL import GL
+        from . import gl as GL
         self._drop_fbo(GL)
         if self._vao is not None:
             GL.glDeleteVertexArrays(1, [self._vao])
@@ -142,7 +129,7 @@ class ShaderView(Gtk.GLArea):
             self._prog = None
 
     def _on_render(self, area, ctx):
-        from OpenGL import GL
+        from . import gl as GL
         bg = self.palette.background
         if not self._prog:                       # broken shader: a calm solid colour, not garbage
             GL.glClearColor(bg[0], bg[1], bg[2], 1.0)
