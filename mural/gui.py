@@ -1,7 +1,6 @@
 """Mural's window: pick a wallpaper, pause it, change settings. Everything goes through here."""
 import logging
 import os
-import shutil
 import sys
 import threading
 from pathlib import Path
@@ -13,14 +12,14 @@ gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import config, const, jobs, library, palette, thumbs  # noqa: E402
+from . import config, const, jobs, library, palette, style  # noqa: E402
 from .cli import daemon_running, read_status  # noqa: E402
+from .stage import ALL_SCREENS, Ratio, Screens, load_thumbnail, make_preview, paint_of  # noqa: E402
 from .watch import DaemonWatch  # noqa: E402
 
 log = logging.getLogger(__name__)
 
 APP_ID = const.APP_ID
-ALL_SCREENS = "*"
 THUMB_JOBS = jobs.Workers(3)      # each video thumbnail is a whole GStreamer pipeline
 FETCH_JOBS = jobs.Workers(3)      # preview downloads, kept apart so a slow network never holds up local files
 AUTOSTART = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart" / "mural.desktop"
@@ -32,29 +31,6 @@ REASONS = {
     "gamemode": "Paused while GameMode is on",
     "battery": "Paused on battery",
 }
-
-CSS = """
-.wall-card { border-radius: 12px; padding: 0; background: none; }
-.wall-card .thumb-frame { border-radius: 10px; background: alpha(@window_fg_color, 0.06); }
-.wall-card .thumb-frame picture, .wall-card .thumb-frame glarea { border-radius: 10px; }
-.wall-card.current .thumb-frame { outline: 2px solid @accent_color; outline-offset: 2px; }
-.wall-card:hover .thumb-frame { background: alpha(@window_fg_color, 0.1); }
-.wall-card .name { font-weight: 600; }
-.kind-badge.get { background: alpha(@accent_bg_color, 0.92); color: @accent_fg_color; }
-.kind-badge { background: alpha(black, 0.62); color: white; border-radius: 6px; padding: 3px 8px;
-              font-size: 0.85em; font-weight: 700; margin: 8px; }
-.status-line { padding: 6px 18px 10px 18px; }
-.status-dot { min-width: 8px; min-height: 8px; border-radius: 99px; background: @success_color; }
-.status-dot.paused { background: @warning_color; }
-.status-dot.off { background: alpha(@window_fg_color, 0.3); }
-.section-title { font-weight: 700; font-size: 1.05em; margin: 18px 18px 6px 18px; }
-.empty-hint { opacity: 0.55; margin: 0 18px 12px 18px; }
-.login-preview { border-radius: 14px; background: black; }
-.login-sketch .sketch-clock { font-size: 42px; font-weight: 300; color: white; }
-.sketch-field { border-radius: 7px; background: alpha(black, 0.55); border: 1px solid alpha(white, 0.15); }
-.sketch-field.focus { border-color: @accent_color; }
-"""
-
 
 # -- settings that live outside config.json --------------------------------------------------
 SERVICE = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user" / "mural.service"
@@ -161,75 +137,82 @@ def status_text(status):
     return "", f"Showing {what}"
 
 
+def stage_text(status, on):
+    """(heading, sentence) for the stage: what is up, and why it isn't moving if it isn't."""
+    if not status:
+        return ("Starting…", "") if on else ("Off", "Your normal wallpaper is showing.")
+    if status.get("error"):
+        return "Can't run here", f"Mural doesn't support this desktop: {status['error']}."
+    screens = status.get("screens") or {}
+    if not screens:
+        return "Waiting for a screen", ""
+    names, reasons = [], set()
+    for st in screens.values():
+        wp = library.resolve(st.get("wallpaper") or "")
+        if wp and wp.name not in names:
+            names.append(wp.name)
+        if st.get("paused"):
+            reasons.add(st.get("reason") or "manual")
+    if len(names) > 2:
+        name = f"{len(names)} wallpapers"
+    else:
+        name = " and ".join(names) or "Nothing to show"
+    if not reasons:
+        return name, "On your desktop now." if names else "The file is gone. Pick another one."
+    reason = "manual" if "manual" in reasons else sorted(reasons)[0]
+    return name, REASONS.get(reason, "Paused") + "."
+
+
 # -- one wallpaper in the grid -----------------------------------------------------------------
+def kind_badge(kind):
+    badge = Gtk.Box(spacing=5, css_classes=["kind-badge"], halign=Gtk.Align.START, valign=Gtk.Align.END,
+                    can_target=False)
+    badge.append(Gtk.Image(icon_name="camera-video-symbolic" if kind == "video" else "image-x-generic-symbolic",
+                           pixel_size=12))
+    badge.append(Gtk.Label(label="Video" if kind == "video" else "Image"))
+    return badge
+
+
 class Card(Gtk.Button):
     def __init__(self, wp, window):
         super().__init__(css_classes=["wall-card", "flat"], tooltip_text=wp.name)
         self.wp = wp
         self.window = window
-        self.preview = None
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        frame = Adw.Bin(css_classes=["thumb-frame"], height_request=150, width_request=220)
-        frame.set_overflow(Gtk.Overflow.HIDDEN)
-        self.frame = frame
-        overlay = Gtk.Overlay(child=frame)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
+        self.frame = Ratio(css_classes=["thumb-frame"])
+        overlay = Gtk.Overlay(child=self.frame)
         if wp.kind != "shader":                    # say plainly what it is, right on the picture
-            badge = Gtk.Box(spacing=5, css_classes=["kind-badge"], halign=Gtk.Align.START,
-                            valign=Gtk.Align.START, can_target=False)
-            badge.append(Gtk.Image(icon_name="camera-video-symbolic" if wp.kind == "video" else "image-x-generic-symbolic",
-                                   pixel_size=12))
-            badge.append(Gtk.Label(label="Video" if wp.kind == "video" else "Image"))
-            overlay.add_overlay(badge)
+            overlay.add_overlay(kind_badge(wp.kind))
+        self.on_now = Gtk.Image(icon_name="object-select-symbolic", pixel_size=14, css_classes=["on-now"],
+                                halign=Gtk.Align.END, valign=Gtk.Align.START, visible=False, can_target=False)
+        overlay.add_overlay(self.on_now)
         box.append(overlay)
-        row = Gtk.Box(spacing=6, margin_start=4, margin_end=4)
-        row.append(Gtk.Label(label=wp.name, xalign=0, hexpand=True, ellipsize=3, css_classes=["name"]))
-        box.append(row)
+        box.append(Gtk.Label(label=wp.name, xalign=0, ellipsize=3, max_width_chars=1, css_classes=["name"],
+                             margin_start=2))
         self.set_child(box)
         self.connect("clicked", lambda *_: window.choose(self.wp))
 
-        if wp.kind == "shader":
-            self._shader_preview()
-        else:
-            self._file_preview()
+        child, self.preview = make_preview(wp, window.palette, hover_on=self)
+        self.frame.set_child(child)
+        if self.preview is None and wp.kind != "shader":
+            load_thumbnail(THUMB_JOBS, wp, child)
 
         if not wp.builtin and wp.kind != "shader":
             gesture = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
             gesture.connect("pressed", self._menu)
             self.add_controller(gesture)
 
-    def _shader_preview(self):
-        from .render import ShaderView
-        try:
-            src = self.wp.path.read_text()
-        except OSError:
-            return
-        view = ShaderView(src, self.window.palette, fps=30)
-        view._elapsed = 24.0               # a frame from a little way in looks more like the real thing
-        view.pause()
-        self.preview = view
-        self.frame.set_child(view)
-        hover = Gtk.EventControllerMotion()
-        hover.connect("enter", lambda *_: view.resume())       # it moves while you point at it
-        hover.connect("leave", lambda *_: view.pause())
-        self.add_controller(hover)
-
-    def _file_preview(self):
-        pic = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True)
-        self.frame.set_child(pic)
-
-        def done(path):
-            GLib.idle_add(lambda: path and pic.set_filename(str(path)) and False)
-        wp = self.wp
-        THUMB_JOBS.submit(wp.path, lambda: thumbs.thumbnail(wp.path, wp.kind), done)
-
     def _menu(self, gesture, _n, x, y):
         pop = Gtk.PopoverMenu.new_from_model(self.window.card_menu(self.wp))
         pop.set_parent(self)
-        pop.set_pointing_to(Gdk.Rectangle(int(x), int(y), 1, 1))
+        spot = Gdk.Rectangle()
+        spot.x, spot.y, spot.width, spot.height = int(x), int(y), 1, 1
+        pop.set_pointing_to(spot)
         pop.popup()
 
     def set_current(self, on):
         (self.add_css_class if on else self.remove_css_class)("current")
+        self.on_now.set_visible(on)
 
 
 class DownloadCard(Gtk.Button):
@@ -240,30 +223,21 @@ class DownloadCard(Gtk.Button):
                                                                          f"({clip.size / 1e6:.0f} MB).")
         self.clip = clip
         self.window = window
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        frame = Adw.Bin(css_classes=["thumb-frame"], height_request=150, width_request=220)
-        frame.set_overflow(Gtk.Overflow.HIDDEN)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
         self.pic = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True)
-        frame.set_child(self.pic)
-        overlay = Gtk.Overlay(child=frame)
-        badge = Gtk.Box(spacing=5, css_classes=["kind-badge"], halign=Gtk.Align.START, valign=Gtk.Align.START,
-                        can_target=False)
-        badge.append(Gtk.Image(icon_name="camera-video-symbolic", pixel_size=12))
-        badge.append(Gtk.Label(label="Video"))
-        overlay.add_overlay(badge)
-        self.get_btn = Gtk.Box(spacing=6, css_classes=["kind-badge", "get"], halign=Gtk.Align.END,
+        overlay = Gtk.Overlay(child=Ratio(self.pic, css_classes=["thumb-frame"]))
+        self.get_btn = Gtk.Box(spacing=6, css_classes=["kind-badge", "get"], halign=Gtk.Align.START,
                                valign=Gtk.Align.END, can_target=False)
         self.get_btn.append(Gtk.Image(icon_name="folder-download-symbolic", pixel_size=14))
         self.get_label = Gtk.Label(label=f"{clip.size / 1e6:.0f} MB")
         self.get_btn.append(self.get_label)
         overlay.add_overlay(self.get_btn)
-        self.bar = Gtk.ProgressBar(valign=Gtk.Align.END, visible=False, css_classes=["osd"], margin_start=8,
-                                   margin_end=8, margin_bottom=8, can_target=False)
+        self.bar = Gtk.ProgressBar(valign=Gtk.Align.END, visible=False, margin_start=8, margin_end=8,
+                                   margin_bottom=8, can_target=False)
         overlay.add_overlay(self.bar)
         box.append(overlay)
-        row = Gtk.Box(spacing=6, margin_start=4, margin_end=4)
-        row.append(Gtk.Label(label=clip.name, xalign=0, hexpand=True, ellipsize=3, css_classes=["name"]))
-        box.append(row)
+        box.append(Gtk.Label(label=clip.name, xalign=0, ellipsize=3, max_width_chars=1, css_classes=["name"],
+                             margin_start=2))
         self.set_child(box)
         self.connect("clicked", lambda *_: self.start())
         self.busy = False
@@ -315,59 +289,67 @@ class Window(Adw.ApplicationWindow):
         self.cards = []
         self.screen = ALL_SCREENS
 
+        self._error = self._frozen = False
+        self.status = ""               # the whole state in one sentence (screen readers, tests)
+
         view = Adw.ToolbarView()
         header = Adw.HeaderBar()
-        self.power = Gtk.Switch(valign=Gtk.Align.CENTER, tooltip_text="Turn the live wallpaper on or off")
-        self._power_sig = self.power.connect("notify::active", self._on_power)
-        header.pack_start(self.power)
-        add = Gtk.Button(icon_name="list-add-symbolic", tooltip_text="Add videos or images")
-        add.connect("clicked", lambda *_: self.pick_files())
-        header.pack_start(add)
-
-        self.pause_btn = Gtk.Button(icon_name="media-playback-pause-symbolic", tooltip_text="Pause")
-        self.pause_btn.connect("clicked", lambda *_: self.toggle_pause())
+        self.add_btn = Gtk.Button(tooltip_text="Add videos or images (Ctrl+O)",
+                                  child=Adw.ButtonContent(icon_name="list-add-symbolic", label="Add"))
+        self.add_btn.connect("clicked", lambda *_: self.pick_files())
+        header.pack_start(self.add_btn)
         menu = Gio.Menu()
         menu.append("Preferences", "app.preferences")
         menu.append("About Mural", "app.about")
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, primary=True,
                                        tooltip_text="Menu"))
-        header.pack_end(self.pause_btn)
-
-        self.screen_dd = Gtk.DropDown(tooltip_text="Which screen to change", visible=False)
-        self.screen_dd.connect("notify::selected", self._on_screen_changed)
-        header.pack_start(self.screen_dd)
         view.add_top_bar(header)
 
-        status = Gtk.Box(spacing=8, css_classes=["status-line"])
-        self.dot = Gtk.Box(css_classes=["status-dot"], valign=Gtk.Align.CENTER)
-        self.status_label = Gtk.Label(xalign=0, css_classes=["dim-label"])
-        status.append(self.dot)
-        status.append(self.status_label)
-
         self.toasts = Adw.ToastOverlay()
-        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_bottom=18)
-        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
-        scroll.set_child(Adw.Clamp(maximum_size=1300, child=self.content))
-        wall_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        wall_page.append(status)
-        wall_page.append(scroll)
+        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=30, margin_start=4, margin_end=24,
+                               margin_top=14, margin_bottom=32)
+        self.grid_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True, hexpand=True)
+        self.columns = Gtk.Box(spacing=20)
+        self.columns.append(self._build_stage())
+        self.columns.append(self.grid_scroll)
+        self.grid_scroll.set_child(self.content)
+        # narrow windows: everything in one scrolling column, the stage first
+        self.wall_page = Adw.Bin(child=self.columns)
 
         # two tabs: the desktop wallpaper, and the login screen
         from .gui_login import LoginPage
         self.stack = Adw.ViewStack()
-        self.stack.add_titled_with_icon(wall_page, "wallpaper", "Wallpaper", "preferences-desktop-wallpaper-symbolic")
+        self.stack.add_titled_with_icon(self.wall_page, "wallpaper", "Wallpaper",
+                                        "preferences-desktop-wallpaper-symbolic")
         self.login_page = LoginPage(self)
         self.stack.add_titled_with_icon(self.login_page, "login", "Login screen", "system-lock-screen-symbolic")
         self.stack.connect("notify::visible-child-name", lambda *_: self._on_tab())
-        header.set_title_widget(Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.WIDE))
-        self._wall_only = [self.power, add, self.pause_btn, self.screen_dd]
+        switcher = Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.WIDE)
+        header.set_title_widget(switcher)
+        bottom = Adw.ViewSwitcherBar(stack=self.stack)
+        view.add_bottom_bar(bottom)
+        self._wall_only = [self.add_btn]
 
         self.toasts.set_child(self.stack)
         view.set_content(self.toasts)
         self.set_content(view)
+        self.set_size_request(360, 420)
+
+        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 760sp"))
+        narrow.connect("apply", lambda *_: self._set_narrow(True))
+        narrow.connect("unapply", lambda *_: self._set_narrow(False))
+        self.add_breakpoint(narrow)
+        tiny = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 560sp"))
+        tiny.connect("apply", lambda *_: self._set_narrow(True))
+        tiny.connect("unapply", lambda *_: self._set_narrow(False))
+        tiny.add_setter(header, "title-widget", Adw.WindowTitle(title="Mural"))
+        tiny.add_setter(bottom, "reveal", True)
+        self.add_breakpoint(tiny)
 
         drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
         drop.connect("drop", self._on_drop)
+        drop.connect("enter", lambda *_: (self._drop_hint(True), Gdk.DragAction.COPY)[1])
+        drop.connect("leave", lambda *_: self._drop_hint(False))
         self.add_controller(drop)
 
         self.build_grid()
@@ -389,16 +371,69 @@ class Window(Adw.ApplicationWindow):
         self._watches.append(mon)
         self.connect("notify::is-active", lambda *_: self.is_active() and self.refresh_status())
 
+    # -- the stage -------------------------------------------------------------------------
+    def _build_stage(self):
+        self.screens = Screens(THUMB_JOBS, self._pick_screen)
+        self.name_label = Gtk.Label(xalign=0, wrap=True, lines=3, ellipsize=3, max_width_chars=1, hexpand=True,
+                                    css_classes=["stage-name"])
+        self.why_label = Gtk.Label(xalign=0, wrap=True, max_width_chars=1, css_classes=["quiet"])
+
+        self.power = Gtk.Switch(valign=Gtk.Align.CENTER, tooltip_text="Turn the live wallpaper on or off")
+        self._power_sig = self.power.connect("notify::active", self._on_power)
+        power_label = Gtk.Label(label="Live wallpaper", xalign=0, hexpand=True, ellipsize=3, mnemonic_widget=self.power)
+        self.pause_face = Adw.ButtonContent(icon_name="media-playback-pause-symbolic", label="Pause")
+        self.pause_btn = Gtk.Button(child=self.pause_face)
+        self.pause_btn.connect("clicked", lambda *_: self.toggle_pause())
+        controls = Gtk.Box(spacing=10, css_classes=["controls"], margin_top=12)
+        controls.append(power_label)
+        controls.append(self.power)
+        controls.append(self.pause_btn)
+
+        # with more than one screen: click one to choose where the next wallpaper goes
+        self.every_btn = Gtk.ToggleButton(label="All screens", active=True, css_classes=["pill"])
+        self.every_btn.connect("clicked", lambda *_: self._pick_screen(ALL_SCREENS))
+        self.where_label = Gtk.Label(xalign=0, wrap=True, max_width_chars=1, hexpand=True, css_classes=["quiet"])
+        self.where = Gtk.Box(spacing=10, visible=False, margin_top=10)
+        self.where.append(self.every_btn)
+        self.where.append(self.where_label)
+
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.START)
+        for w in (self.name_label, self.why_label, controls, self.where):
+            info.append(w)
+        self.stage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, width_request=330, hexpand=False,
+                             margin_start=24, margin_top=14, margin_bottom=16)
+        self.stage.append(self.screens)
+        self.stage.append(info)
+        return self.stage
+
+    def _set_narrow(self, narrow):
+        """One column on narrow windows: the stage scrolls away with the grid."""
+        self.login_page.set_narrow(narrow)
+        inside = self.stage.get_parent() is self.content
+        if narrow == inside:
+            return
+        self.stage.get_parent().remove(self.stage)
+        self.stage.set_margin_start(0 if narrow else 24)
+        self.stage.set_size_request(-1 if narrow else 330, -1)
+        self.content.set_margin_start(16 if narrow else 4)
+        self.content.set_margin_end(16 if narrow else 24)
+        if narrow:
+            self.content.prepend(self.stage)
+        else:
+            self.columns.prepend(self.stage)
+
+    def _drop_hint(self, on):
+        hint = getattr(self, "drop_here", None)
+        if hint is not None:
+            (hint.add_css_class if on else hint.remove_css_class)("over")
+
     def toast(self, text, timeout=3):
         self.toasts.add_toast(Adw.Toast(title=text, timeout=timeout))
 
     def _on_tab(self):
         on_login = self.stack.get_visible_child_name() == "login"
         for w in self._wall_only:
-            if w is self.screen_dd:
-                w.set_visible(not on_login and len(getattr(self, "_screens", [])) > 2)
-            else:
-                w.set_visible(not on_login)
+            w.set_visible(not on_login)
         self.login_page.set_previewing(on_login)
         if on_login:
             self.login_page.reload()
@@ -409,47 +444,71 @@ class Window(Adw.ApplicationWindow):
             if card.preview is not None:
                 card.preview.pause()
         self.cards = []
-        while (child := self.content.get_first_child()) is not None:
-            self.content.remove(child)
+        child = self.content.get_first_child()
+        while child is not None:
+            following = child.get_next_sibling()
+            if child is not self.stage:
+                self.content.remove(child)
+            child = following
         walls = library.list_all()
         animated = [w for w in walls if w.kind == "shader"]
         mine = [w for w in walls if w.kind != "shader"]
-        self._section("Animated", animated, None)
-        self._section("Your videos and images", mine,
-                      "Drop videos or images here, or use the + button.")
+        self.drop_here = None
+        self._section("Animated", animated)
+        if mine:
+            self._section("Your videos and images", mine)
+        else:
+            self._own_files_hint()
         self._free_section()
         self.mark_current()
         return False
 
-    def _section(self, title, walls, empty):
-        self.content.append(Gtk.Label(label=title, xalign=0, css_classes=["section-title"]))
-        if not walls:
-            if empty:
-                self.content.append(Gtk.Label(label=empty, xalign=0, wrap=True, css_classes=["empty-hint"]))
-            return
-        flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, min_children_per_line=2,
-                           max_children_per_line=6, column_spacing=14, row_spacing=14,
-                           margin_start=18, margin_end=18)
+    @staticmethod
+    def _flow():
+        return Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, min_children_per_line=2,
+                           max_children_per_line=6, column_spacing=16, row_spacing=18, valign=Gtk.Align.START)
+
+    def _section_box(self, title, about=None):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        head.append(Gtk.Label(label=title, xalign=0, css_classes=["section-title"]))
+        if about:
+            head.append(Gtk.Label(label=about, xalign=0, wrap=True, css_classes=["quiet"]))
+        box.append(head)
+        self.content.append(box)
+        return box
+
+    def _section(self, title, walls):
+        box = self._section_box(title)
+        flow = self._flow()
         for wp in walls:
             card = Card(wp, self)
             self.cards.append(card)
             flow.append(card)
-        self.content.append(flow)
+        box.append(flow)
+
+    def _own_files_hint(self):
+        box = self._section_box("Your videos and images")
+        self.drop_here = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=["drop-here"])
+        self.drop_here.append(Gtk.Label(label="Drop videos or images anywhere in this window. They stay where they "
+                                              "are, and videos never make a sound.", wrap=True,
+                                        justify=Gtk.Justification.CENTER))
+        pick = Gtk.Button(label="Choose files…", halign=Gtk.Align.CENTER, css_classes=["pill"])
+        pick.connect("clicked", lambda *_: self.pick_files())
+        self.drop_here.append(pick)
+        box.append(self.drop_here)
 
     def _free_section(self):
         from . import catalog
         todo = [c for c in catalog.CLIPS if not catalog.installed(c)]
         if not todo:
             return
-        self.content.append(Gtk.Label(label="Free videos", xalign=0, css_classes=["section-title"]))
-        self.content.append(Gtk.Label(label="Earth from the Space Station, in 4K, from NASA. Each one loops "
-                                            "without a seam.", xalign=0, wrap=True, css_classes=["empty-hint"]))
-        flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, min_children_per_line=2,
-                           max_children_per_line=6, column_spacing=14, row_spacing=14,
-                           margin_start=18, margin_end=18)
+        box = self._section_box("Free videos", "Earth at night from the Space Station, in 4K, by NASA. "
+                                               "Click one to download it; each loops without a seam.")
+        flow = self._flow()
         for clip in todo:
             flow.append(DownloadCard(clip, self))
-        self.content.append(flow)
+        box.append(flow)
 
     def mark_current(self):
         cfg = config.load()
@@ -459,6 +518,26 @@ class Window(Adw.ApplicationWindow):
             current = {config.wallpaper_for(cfg, self.screen)}
         for card in self.cards:
             card.set_current(card.wp.ref in current)
+        self._show_screens(cfg)
+
+    def _show_screens(self, cfg):
+        """What each screen shows, and what paint that puts on the wall."""
+        for name, button in self.screens.buttons.items():
+            button.show(library.resolve(config.wallpaper_for(cfg, name)) if self.daemon_on() else None, self.palette)
+        self.screens.mark(self.screen)
+        main = cfg["wallpaper"] if self.screen == ALL_SCREENS else config.wallpaper_for(cfg, self.screen)
+        self._paint_ref = main
+
+        def painted(colour):
+            if self._paint_ref == main:
+                self.screens.wall.set_state(self.daemon_on(), colour, not self._frozen)
+        wall = self.screens.wall
+        wall.set_state(self.daemon_on(), wall.paint, not self._frozen)
+        paint_of(library.resolve(main), self.palette, painted)
+
+    def daemon_on(self):
+        watch = getattr(self, "daemon", None)
+        return bool(watch and watch.on) and not self._error
 
     def card_menu(self, wp):
         m = Gio.Menu()
@@ -531,34 +610,53 @@ class Window(Adw.ApplicationWindow):
     # -- screens & status --------------------------------------------------------------------
     def refresh_screens(self):
         monitors = Gdk.Display.get_default().get_monitors()
-        names = [monitors.get_item(i).get_connector() or f"Screen {i + 1}" for i in range(monitors.get_n_items())]
-        self._screens = [ALL_SCREENS, *names]
-        self.screen_dd.set_model(Gtk.StringList.new(["All screens", *names]))
-        self.screen_dd.set_visible(len(names) > 1)
-        if not monitors.get_n_items() or not hasattr(self, "_mon_sig"):
+        geometry = []
+        for i in range(monitors.get_n_items()):
+            m = monitors.get_item(i)
+            g = m.get_geometry()
+            geometry.append((m.get_connector() or f"Screen {i + 1}", g.x, g.y, g.width, g.height))
+        self.set_screens(geometry)
+        if not hasattr(self, "_mon_sig"):
             self._mon_sig = monitors.connect("items-changed", lambda *_: self.refresh_screens())
 
-    def _on_screen_changed(self, dd, _p):
-        i = dd.get_selected()
-        self.screen = self._screens[i] if 0 <= i < len(self._screens) else ALL_SCREENS
+    def set_screens(self, geometry):
+        """[(connector, x, y, width, height)]"""
+        self.screens.set_screens(geometry)
+        names = [g[0] for g in geometry]
+        self.where.set_visible(len(names) > 1)
+        self._pick_screen(self.screen if self.screen in names else ALL_SCREENS)
+
+    def _pick_screen(self, name):
+        self.screen = name
+        everywhere = name == ALL_SCREENS
+        self.every_btn.set_active(everywhere)
+        self.where_label.set_label("The next wallpaper goes on every screen." if everywhere
+                                   else f"The next wallpaper goes on {name}.")
         self.mark_current()
 
     def refresh_status(self):
         running, on = self.daemon.running, self.daemon.on
         st = read_status() if running else None
-        cls, text = status_text(st) if st or not on else ("off", "Starting…")
+        _cls, text = status_text(st) if st or not on else ("off", "Starting…")
+        name, why = stage_text(st, on)
+        self.status = text
+        self._error = bool(st and st.get("error"))
+        shown = ((st or {}).get("screens") or {}).values()
+        self._frozen = bool(shown) and all(x.get("paused") for x in shown)
         self.power.handler_block(self._power_sig)          # reflect the real state without re-triggering
         self.power.set_active(on)
         self.power.handler_unblock(self._power_sig)
-        self.status_label.set_label(text)
-        for c in ("paused", "off"):
-            self.dot.remove_css_class(c)
-        if cls:
-            self.dot.add_css_class(cls)
+        self.name_label.set_label(name)
+        self.name_label.set_tooltip_text(name)
+        self.why_label.set_label(why)
+        self.why_label.set_visible(bool(why))
         manual = bool(st and st.get("manual_pause"))
-        self.pause_btn.set_icon_name("media-playback-start-symbolic" if manual else "media-playback-pause-symbolic")
-        self.pause_btn.set_tooltip_text("Play" if manual else "Pause")
+        self.pause_face.set_icon_name("media-playback-start-symbolic" if manual else "media-playback-pause-symbolic")
+        self.pause_face.set_label("Play" if manual else "Pause")
+        self.pause_btn.set_tooltip_text("Let the wallpaper move again" if manual else
+                                        "Freeze the wallpaper. Paused uses no CPU or GPU")
         self.pause_btn.set_sensitive(running)
+        self._show_screens(config.load())
 
     def _on_changed(self):
         new = palette.load(config.load().get("colors", "auto"))
@@ -567,6 +665,9 @@ class Window(Adw.ApplicationWindow):
             for card in self.cards:
                 if card.preview is not None:
                     card.preview.set_palette(new)
+            for button in self.screens.buttons.values():
+                if button.view is not None:
+                    button.view.set_palette(new)
         self.refresh_status()
         self.mark_current()
         return False
@@ -591,6 +692,11 @@ class Preferences(Adw.PreferencesDialog):
         colors.set_active(self.cfg["colors"] == "auto")
         colors.connect("notify::active", lambda r, _p: self.save(colors="auto" if r.get_active() else "default"))
         look.add(colors)
+        own = Adw.SwitchRow(title="Use my desktop's colours in this window",
+                            subtitle="Otherwise Mural's own, in light or dark")
+        own.set_active(self.cfg["window_colors"] == "desktop")
+        own.connect("notify::active", self._on_window_colours)
+        look.add(own)
         fps_choices = [15, 30, 60]
         fps = Adw.ComboRow(title="Smoothness", subtitle="Higher is smoother but uses more power",
                            model=Gtk.StringList.new(["Low (15 fps)", "Normal (30 fps)", "High (60 fps)"]))
@@ -621,6 +727,12 @@ class Preferences(Adw.PreferencesDialog):
         page.add(start)
         self.add(page)
 
+    def _on_window_colours(self, row, _p):
+        self.save(window_colors="desktop" if row.get_active() else "mural")
+        app = Gio.Application.get_default()
+        if app is not None:
+            app.apply_colours()
+
     def save(self, **changes):
         self.cfg = config.load()
         self.cfg.update(changes)
@@ -638,17 +750,29 @@ class App(Adw.Application):
         Adw.Application.do_startup(self)
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.PREFER_DARK)
         css = Gtk.CssProvider()
-        css.load_from_string(CSS)
-        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
-                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        css.load_from_string(style.CSS)
+        display = Gdk.Display.get_default()
+        Gtk.StyleContext.add_provider_for_display(display, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self._colours = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(display, self._colours, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+        self.apply_colours()
+        Adw.StyleManager.get_default().connect("notify::dark", lambda *_: self.apply_colours())
         for name, cb, ptype in (("preferences", lambda *_: Preferences(self.window.daemon).present(self.window), None),
                                 ("about", lambda *_: self.about(), None),
+                                ("add", lambda *_: self.window.pick_files(), None),
                                 ("remove", self.remove, GLib.VariantType.new("s"))):
             a = Gio.SimpleAction.new(name, ptype)
             a.connect("activate", cb)
             self.add_action(a)
         self.set_accels_for_action("app.preferences", ["<Control>comma"])
+        self.set_accels_for_action("app.add", ["<Control>o"])
         self.set_accels_for_action("window.close", ["<Control>w", "<Control>q"])
+
+    def apply_colours(self):
+        """Mural's palette for light or dark, or nothing at all to leave it to the desktop's theme."""
+        dark = Adw.StyleManager.get_default().get_dark()
+        own = config.load()["window_colors"] != "desktop"
+        self._colours.load_from_string(style.colours_css(style.DARK if dark else style.LIGHT) if own else "")
 
     def do_activate(self):
         if self.window is None:

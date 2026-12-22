@@ -32,13 +32,13 @@ def steps(app):
     win = app.window
     yield 4000
     shot(win, "1-open")
-    log.append(f"status: {win.status_label.get_label()} | switch {win.power.get_active()}")
+    log.append(f"status: {win.status} | switch {win.power.get_active()}")
     win.power.set_active(True)
     yield 3500
-    log.append(f"switch on -> daemon {cli.daemon_running()} | {win.status_label.get_label()}")
+    log.append(f"switch on -> daemon {cli.daemon_running()} | {win.status}")
     win.power.set_active(False)
     yield 2500
-    log.append(f"switch off -> daemon {cli.daemon_running()} | {win.status_label.get_label()}")
+    log.append(f"switch off -> daemon {cli.daemon_running()} | {win.status}")
     shot(win, "1b-off")
     win.add_files([str(TESTDATA / "nasa-earth-ocean.mp4"), str(TESTDATA / "test-image.jpg"), "/etc/hostname"])
     yield 5000
@@ -47,18 +47,18 @@ def steps(app):
     pic = next(c for c in win.cards if c.wp.name == "Test Image")
     pic.emit("clicked")
     yield 3000
-    log.append("after picture click: " + win.status_label.get_label())
+    log.append("after picture click: " + win.status)
     win.toggle_pause()
     yield 2000
-    log.append("after pause: " + win.status_label.get_label() + " | button " + win.pause_btn.get_icon_name())
+    log.append("after pause: " + win.status + " | button " + win.pause_face.get_icon_name())
     shot(win, "3-paused")
     win.toggle_pause()
     yield 1500
-    log.append("after play: " + win.status_label.get_label())
+    log.append("after play: " + win.status)
     aurora = next(c for c in win.cards if c.wp.ref == "shader:aurora")
     aurora.emit("clicked")
     yield 2500
-    log.append("after aurora: " + win.status_label.get_label())
+    log.append("after aurora: " + win.status)
     current = [c.wp.name for c in win.cards if c.has_css_class("current")]
     log.append("highlighted: " + ", ".join(current))
     # clean up what we added
