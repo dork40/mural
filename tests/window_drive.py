@@ -18,6 +18,39 @@ from gi.repository import Gio, GLib
 Gio.bus_own_name(Gio.BusType.SESSION, {const.DAEMON_ID!r}, 0, None, None, None)
 GLib.MainLoop().run()
 """
+# Started by the window itself in place of `python -m mural.daemon`: does what the file `mode` says.
+STARTED_DAEMON = f"""
+import json, os, sys, time
+from pathlib import Path
+mode, log = Path(os.environ["HOME"], "mode").read_text(), open(Path(os.environ["HOME"], "log"), "a", buffering=1)
+print("spawned", file=log)
+if mode == "crash":
+    sys.exit(1)
+time.sleep(10 if mode == "hang" else 1.5)
+from gi.repository import Gio
+app = Gio.Application(application_id={const.DAEMON_ID!r})
+status = Path({str(const.STATUS_PATH)!r})
+def write(error=None):
+    status.write_text(json.dumps(dict(error=error, manual_pause=False, screens=dict(
+        TEST=dict(wallpaper="shader:aurora", paused=False, reason=None)))))
+def act(action, _param):
+    print(action.get_name(), file=log)
+    if action.get_name() == "quit":
+        status.unlink()
+        app.quit()
+for name in ("reload", "pause", "quit"):
+    action = Gio.SimpleAction.new(name, None)
+    action.connect("activate", act)
+    app.add_action(action)
+def activate(_app):
+    if mode == "unsupported":
+        write("unsupported desktop")
+        return
+    app.hold()
+    write()
+app.connect("activate", activate)
+app.run([])
+"""
 catalog.thumbnail = lambda clip: None          # no network
 asked = []
 real_bus = cli._bus
@@ -90,13 +123,129 @@ def drive(win):
     wait_label(win, off, False)
 
 
+class Gaps:
+    """The longest time the window couldn't react to anything."""
+
+    def __init__(self):
+        self.reset()
+        GLib.timeout_add(10, self._tick)
+
+    def reset(self):
+        self.last, self.worst = time.monotonic(), 0.0
+
+    def _tick(self):
+        now = time.monotonic()
+        self.last, self.worst = now, max(self.worst, now - self.last)
+        return True
+
+
+def wait_for(what, check, timeout=10):
+    start = time.monotonic()
+    while not check():
+        assert time.monotonic() - start < timeout, f"waited in vain: {what}"
+        spin(0.02)
+    return time.monotonic() - start
+
+
+def drive_start(win):
+    off, home = "Off · your normal wallpaper is showing", Path(os.environ["HOME"])
+    python = home / "python"
+    (home / "daemon.py").write_text(STARTED_DAEMON)
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{home}/daemon.py"\n')
+    python.chmod(0o755)
+    sys.executable = str(python)
+    toasts = []
+    add_toast = win.toasts.add_toast
+    win.toasts.add_toast = lambda t: toasts.append(t.get_title()) or add_toast(t)
+    measure = "--measure" in sys.argv
+    wait_label(win, off, False)
+    gaps = Gaps()
+
+    def mode(name):
+        (home / "mode").write_text(name)
+        (home / "log").write_text("")
+        toasts.clear()
+        spin(0.1)
+        gaps.reset()
+
+    def did():
+        return (home / "log").read_text().split()
+
+    def smooth(what):
+        spin(0.05)
+        print(f"{what}: window blocked for up to {gaps.worst * 1000:.0f} ms")
+        assert gaps.worst < 0.5 or measure, f"{what} blocked the window for {gaps.worst:.2f} s"
+
+    def card(name):
+        next(c for c in win.cards if c.wp.ref == f"shader:{name}").emit("clicked")
+
+    # the switch: says so while it starts, and stays on whatever refreshes the window meanwhile
+    mode("ok")
+    win.power.set_active(True)
+    if not measure:
+        spin(0.3)
+        win.refresh_status()
+        assert (win.status_label.get_label(), win.power.get_active()) == ("Starting…", True)
+        card("nebula")                              # picked before the daemon can hear about it
+    took = wait_label(win, "Showing Aurora", True)
+    print(f"started after {took:.1f} s")
+    smooth("switch on")
+    if measure:
+        win.power.set_active(False)
+        wait_label(win, off, False)
+        for name in ("crash", "hang"):
+            mode(name)
+            win.power.set_active(True)
+            wait_for("the toast", lambda: toasts)
+            smooth(name)
+        return
+    wait_for("the reload", lambda: did() == ["spawned", "reload"])
+    win.toggle_pause()
+    wait_for("the pause", lambda: did()[-1] == "pause")
+    win.power.set_active(False)
+    wait_label(win, off, False)
+    assert did()[-1] == "quit" and "Mural couldn't start on this desktop" not in toasts
+
+    # picking a wallpaper starts it too, only once however often you click
+    mode("ok")
+    card("nebula")
+    card("aurora")
+    wait_label(win, "Showing Aurora", True)
+    smooth("picking a wallpaper")
+    assert did().count("spawned") == 1
+    win.power.set_active(False)
+    wait_label(win, off, False)
+
+    # changed your mind before it was up: it never comes up
+    mode("ok")
+    win.power.set_active(True)
+    wait_for("the start", lambda: did() == ["spawned"])
+    win.power.set_active(False)
+    wait_label(win, off, False)
+    spin(2.5)
+    assert (did(), toasts, win.daemon.running) == (["spawned"], [], False)
+    smooth("off again while starting")
+
+    for name, limit in (("crash", 3), ("unsupported", 5), ("hang", 7)):
+        mode(name)
+        win.power.set_active(True)
+        took = wait_for("the toast", lambda: toasts)
+        print(f"{name}: told after {took:.1f} s")
+        assert took < limit
+        wait_label(win, off, False) if name != "unsupported" else spin(0.2)
+        assert not win.power.get_active()
+        smooth(name)
+        spin(1)
+        assert toasts == ["Mural couldn't start on this desktop"]
+
+
 def main():
     app = gui.App()
     result = [1]
 
     def go():
         try:
-            drive(app.window)
+            (drive_start if "start" in sys.argv else drive)(app.window)
             result[0] = 0
             print("window ok")
         except BaseException:  # noqa: BLE001
