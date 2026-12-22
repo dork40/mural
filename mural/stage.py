@@ -143,10 +143,13 @@ class ScreenButton(Gtk.ToggleButton):
 class Screens(Gtk.Widget):
     """The wall with the monitors standing in front of it, laid out like the real ones."""
 
+    ASPECT = 0.82
+
     def __init__(self, workers, on_pick, natural=320):
         super().__init__(overflow=Gtk.Overflow.HIDDEN)
         self.workers, self.on_pick, self.natural = workers, on_pick, natural
         self.wall = Wall()
+        self.aspect = self.ASPECT
         self.wall.set_parent(self)
         self.geometry = []
         self.buttons = {}
@@ -182,12 +185,12 @@ class Screens(Gtk.Widget):
             b.measure(orientation, -1)
         if orientation == Gtk.Orientation.HORIZONTAL:
             return 150, self.natural, -1, -1
-        n = round((for_size if for_size > 0 else self.natural) * 0.82)
+        n = round((for_size if for_size > 0 else self.natural) * self.aspect)
         return n, n, -1, -1
 
     def do_size_allocate(self, w, h, _baseline):
         many = len(self.geometry) > 1
-        box_w, box_h = w * (0.86 if many else 0.68), h * (0.56 if many else 0.52)
+        box_w, box_h = w * (0.86 if many else 0.68), h * (0.56 if many else 0.52 if self.aspect > 0.7 else 0.62)
         left, floor = (w * 0.07 if many else w * 0.12), h * 0.90
         stand = h * (0.10 if many else 0.13)
         top = floor - stand - box_h
@@ -211,13 +214,85 @@ class Screens(Gtk.Widget):
             self.wall = None
 
 
+class SidePage(Gtk.Box):
+    """A page with a fixed side column and a scrolling main one; both scroll as one column when narrow.
+
+    ``side`` must have a set_shape(shape) for "side", "wide" (on top, next to its text) and "tall"."""
+
+    def __init__(self, side, main):
+        super().__init__()
+        self.side, self.main = side, main
+        self.shape = "side"
+        self.side_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=side, width_request=372,
+                                              hexpand=False)       # set, so the labels inside can't widen it
+        self.main_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=main, hexpand=True,
+                                              vexpand=True)
+        for w, start, end in ((side, 24, 18), (main, 4, 24)):
+            w.set_margin_top(14)
+            w.set_margin_bottom(28)
+            w.set_margin_start(start)
+            w.set_margin_end(end)
+        self.append(self.side_scroll)
+        self.append(self.main_scroll)
+
+    def set_shape(self, shape):
+        if shape == self.shape:
+            return
+        self.shape = shape
+        on_top = shape != "side"
+        if on_top and self.side.get_parent() is not self.main:
+            self.side_scroll.set_child(None)
+            self.main.prepend(self.side)
+        elif not on_top:
+            self.main.remove(self.side)
+            self.side_scroll.set_child(self.side)
+        self.side_scroll.set_visible(not on_top)
+        self.side.set_margin_top(0 if on_top else 14)
+        self.side.set_margin_bottom(0 if on_top else 28)
+        self.side.set_margin_start(0 if on_top else 24)
+        self.side.set_margin_end(0 if on_top else 18)
+        self.main.set_margin_start(16 if on_top else 4)
+        self.main.set_margin_end(16 if on_top else 24)
+        self.side.set_shape(shape)
+
+    def start_at_top(self):
+        """Opening a page moves the keyboard to its first picture; don't let that scroll the heading away."""
+        for scroll in (self.main_scroll, self.side_scroll):
+            view = scroll.get_child()
+            if view is None:              # the side column is empty while it sits on top of the main one
+                continue
+            view.set_scroll_to_focus(False)
+            GLib.timeout_add(400, lambda v=view: (v.set_scroll_to_focus(True), False)[1])
+
+
+class Side(Gtk.Box):
+    """The drawing with the words and buttons that belong to it, below it or next to it."""
+
+    def __init__(self, drawing, info):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        self.drawing = drawing
+        info.set_hexpand(True)
+        info.set_valign(Gtk.Align.START)
+        self.append(drawing)
+        self.append(info)
+
+    def set_shape(self, shape):
+        beside = shape == "wide"
+        self.set_orientation(Gtk.Orientation.HORIZONTAL if beside else Gtk.Orientation.VERTICAL)
+        self.set_spacing(20 if beside else 16)
+        self.drawing.set_hexpand(not beside)
+        self.drawing.set_size_request(290 if beside else -1, -1)
+        self.drawing.aspect = 0.62 if shape == "tall" else self.drawing.ASPECT
+        self.drawing.queue_resize()
+
+
 def paint_of(wp, palette, done):
     """The colour to paint the wall in for a wallpaper; done(rgb) may come later, from its thumbnail."""
     if wp is None:
         return
     if wp.kind == "shader":
         accents = (palette.accent1, palette.accent2, palette.accent3)
-        done(accents[sum(map(ord, wp.ref)) % 3])
+        done(accents[(sum(map(ord, wp.ref)) + 1) % 3])
         return
 
     def work():

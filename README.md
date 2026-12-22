@@ -49,12 +49,12 @@ curl -sL dork40.github.io/mural | bash
 
 - Click a wallpaper to put it on your desktop. Hover an animated one to see it move.
 - **Free videos** at the bottom: click one to download it (8–85 MB).
-- **+** (or drag files onto the window) adds your own videos and images. Right-click to remove.
-- The switch at the top left turns Mural on and off. Off means your normal wallpaper is back.
-- The pause button freezes the wallpaper. The line under the title tells you if it paused by
-  itself, and why.
-- With more than one screen, pick the screen at the top left before you click a wallpaper.
-- **Preferences** (in the menu): theme colours, smoothness, when to pause, start with your
+- **Add** (or drag files onto the window) adds your own videos and images. Right-click to remove.
+- The switch under the picture of your desk turns Mural on and off. Off means your normal wallpaper is back.
+- The pause button freezes the wallpaper. The line under the wallpaper's name tells you
+  if it paused by itself, and why.
+- With more than one screen, click the screen in the picture first, then a wallpaper.
+- **Preferences** (in the menu): theme colours, the window's own colours, smoothness, when to pause, start with your
   desktop.
 
 ## Login screen
@@ -63,7 +63,7 @@ curl -sL dork40.github.io/mural | bash
 
 The **Login screen** tab puts a Mural wallpaper behind your login box: pick one, press **Use on
 login screen** and enter your password. Animated ones are drawn live by your graphics card at your
-screen's full refresh rate. Under **Screen** you can also choose the login screen's resolution
+screen's full refresh rate. Under **Screen size and speed** you can also choose the login screen's resolution
 and refresh rate. **Put my old login screen back** undoes it.
 
 This works where SDDM is the login screen (KDE, and most Arch and Hyprland setups).
