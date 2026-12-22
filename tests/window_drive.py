@@ -76,9 +76,9 @@ def spin(seconds):
 
 def wait_label(win, text, on, timeout=10):
     start = time.monotonic()
-    while (win.status_label.get_label(), win.power.get_active(), win.pause_btn.get_sensitive()) != (text, on, on):
+    while (win.status, win.power.get_active(), win.pause_btn.get_sensitive()) != (text, on, on):
         assert time.monotonic() - start < timeout, \
-            f"wanted {text!r}, still {win.status_label.get_label()!r}, switch {win.power.get_active()}"
+            f"wanted {text!r}, still {win.status!r}, switch {win.power.get_active()}"
         spin(0.02)
     return time.monotonic() - start
 
@@ -188,7 +188,7 @@ def drive_start(win):
     if not measure:
         spin(0.3)
         win.refresh_status()
-        assert (win.status_label.get_label(), win.power.get_active()) == ("Starting…", True)
+        assert (win.status, win.power.get_active()) == ("Starting…", True)
         card("nebula")                              # picked before the daemon can hear about it
     took = wait_label(win, "Showing Aurora", True)
     print(f"started after {took:.1f} s")

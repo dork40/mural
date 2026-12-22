@@ -13,6 +13,7 @@ DEFAULTS = {
     "pause_on_game": True,         # a game is focused anywhere
     "pause_on_gamemode": True,     # Feral GameMode is active
     "pause_on_battery": False,     # running on battery
+    "window_colors": "mural",      # mural | desktop (leave the window to the desktop's own theme)
     "lock_screen": False,          # keep hyprlock's background matched to the wallpaper
 }
 
