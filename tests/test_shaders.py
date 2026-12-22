@@ -1,11 +1,12 @@
 """Every built-in shader must compile as both desktop GL 3.3 and GLES 3.0 (checked with the
 Khronos reference compiler, so no GPU is needed)."""
+import os
 import shutil
 import subprocess
 
 import pytest
 
-from mural import const, shaderlib
+from mural import const, login, shaderlib
 
 GLSLANG = shutil.which("glslangValidator")
 SHADERS = sorted(const.BUILTIN_SHADERS.glob("*.frag"))
@@ -29,6 +30,13 @@ def test_vertex_shader(tmp_path, use_es):
 @pytest.mark.parametrize("shader", SHADERS, ids=[s.stem for s in SHADERS])
 def test_builtin_shader_compiles(tmp_path, shader, use_es):
     _check(tmp_path, "f.frag", shaderlib.fragment_source(shader.read_text(), use_es))
+
+
+def test_ci_has_the_shader_compilers():
+    """The checks here and in test_login.py skip without them, which in CI would go unnoticed."""
+    if not os.environ.get("CI"):
+        pytest.skip("only matters in CI")
+    assert GLSLANG and login.qsb_path()
 
 
 def test_there_are_builtin_shaders():
