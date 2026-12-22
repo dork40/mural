@@ -17,8 +17,8 @@ def mix(a, b, t):
 def as_paint(colour, dark=True):
     """Any colour, as something you'd put on a wall: not black, not white, not neon."""
     h, light, s = colorsys.rgb_to_hls(*colour)
-    low, high = (0.40, 0.62) if dark else (0.52, 0.72)
-    return colorsys.hls_to_rgb(h, min(max(light, low), high), min(s, 0.55))
+    low, high = (0.36, 0.52) if dark else (0.52, 0.70)
+    return colorsys.hls_to_rgb(h, min(max(light, low), high), min(s, 0.36))
 
 
 def pick_paint(pixels, channels, stride, width, height):

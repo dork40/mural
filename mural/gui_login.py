@@ -9,7 +9,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from . import jobs, library, lock, login  # noqa: E402
-from .stage import Ratio, Wall, load_thumbnail, make_preview, paint_of  # noqa: E402
+from .stage import Ratio, Side, SidePage, Wall, load_thumbnail, make_preview, paint_of  # noqa: E402
 
 KIND_LABEL = {"shader": "Animated", "video": "Video", "image": "Image"}
 QUALITY_KEYS = ["sharp", "balanced", "light"]
@@ -60,8 +60,11 @@ class WallPicker(Gtk.FlowBox):
 class LoginMonitor(Gtk.Widget):
     """A monitor on the painted wall, showing the login screen that is being put together."""
 
+    ASPECT = 0.74
+
     def __init__(self, screen):
         super().__init__(overflow=Gtk.Overflow.HIDDEN)
+        self.aspect = self.ASPECT
         self.wall = Wall()
         self.wall.on = True
         self.wall.set_parent(self)
@@ -75,12 +78,12 @@ class LoginMonitor(Gtk.Widget):
         self.wall.measure(orientation, -1)
         self.screen.measure(orientation, -1)
         if orientation == Gtk.Orientation.HORIZONTAL:
-            return 200, 400, -1, -1
-        n = round((for_size if for_size > 0 else 400) * 0.74)
+            return 200, 330, -1, -1
+        n = round((for_size if for_size > 0 else 330) * self.aspect)
         return n, n, -1, -1
 
     def do_size_allocate(self, w, h, _baseline):
-        sw = w * 0.74
+        sw = min(w * 0.74, h * 1.12)
         sh = sw / 1.6
         x, floor = w * 0.09, h * 0.90
         y = floor - h * 0.11 - sh
@@ -143,11 +146,9 @@ class LoginPage(Gtk.Box):
         self._tick_clock()
         GLib.timeout_add_seconds(20, self._tick_clock)
 
-        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.START, width_request=330,
-                       margin_start=24, margin_top=14, margin_bottom=16)
-        side.append(self.monitor)
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.pick_label = Gtk.Label(xalign=0, wrap=True, lines=2, ellipsize=3, max_width_chars=1,
-                                    css_classes=["stage-name"], margin_top=8)
+                                    css_classes=["stage-name"])
         side.append(self.pick_label)
         self.now_label = Gtk.Label(xalign=0, wrap=True, max_width_chars=1, css_classes=["quiet"])
         side.append(self.now_label)
@@ -164,14 +165,9 @@ class LoginPage(Gtk.Box):
         self.restore_btn.connect("clicked", lambda *_: self.restore())
         side.append(self.restore_btn)
 
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28, margin_top=14, margin_bottom=32,
-                       margin_start=4, margin_end=24)
-        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True, hexpand=True, child=page)
-        columns = Gtk.Box(spacing=20)
-        columns.append(side)
-        columns.append(scroll)
-        self.side, self.page_box, self.columns = side, page, columns
-        self.append(columns)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28)
+        self.page = SidePage(Side(self.monitor, side), page)
+        self.append(self.page)
 
         # -- choices ---------------------------------------------------------------------------
         bg = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -214,24 +210,11 @@ class LoginPage(Gtk.Box):
         self._show_state(login.current_state())
         self._loaded = False              # the pictures wait until the tab is opened
         self.connect("map", lambda *_: self._loaded or self.reload())
-        # opening the tab moves the keyboard to the first picture; the page itself should start at the top
-        viewport = scroll.get_child()
+        self.connect("map", lambda *_: self.page.start_at_top())
 
-        def settle(*_):
-            viewport.set_scroll_to_focus(False)
-            GLib.timeout_add(400, lambda: (viewport.set_scroll_to_focus(True), False)[1])
-        self.connect("map", settle)
-
-    def set_narrow(self, narrow):
-        """One scrolling column on narrow windows."""
-        if not hasattr(self, "columns") or narrow == (self.side.get_parent() is self.page_box):
-            return
-        self.side.get_parent().remove(self.side)
-        self.side.set_margin_start(0 if narrow else 24)
-        self.side.set_size_request(-1 if narrow else 330, -1)
-        self.page_box.set_margin_start(16 if narrow else 4)
-        self.page_box.set_margin_end(16 if narrow else 24)
-        (self.page_box if narrow else self.columns).prepend(self.side)
+    def set_shape(self, shape):
+        if hasattr(self, "page"):
+            self.page.set_shape(shape)
 
     # -- screen mode ---------------------------------------------------------------------------
     def _rates(self):

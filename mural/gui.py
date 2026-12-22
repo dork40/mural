@@ -14,7 +14,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import config, const, jobs, library, palette, style  # noqa: E402
 from .cli import daemon_running, read_status  # noqa: E402
-from .stage import ALL_SCREENS, Ratio, Screens, load_thumbnail, make_preview, paint_of  # noqa: E402
+from .stage import ALL_SCREENS, Ratio, Screens, Side, SidePage, load_thumbnail, make_preview, paint_of  # noqa: E402
 from .watch import DaemonWatch  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -306,15 +306,9 @@ class Window(Adw.ApplicationWindow):
         view.add_top_bar(header)
 
         self.toasts = Adw.ToastOverlay()
-        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=30, margin_start=4, margin_end=24,
-                               margin_top=14, margin_bottom=32)
-        self.grid_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True, hexpand=True)
-        self.columns = Gtk.Box(spacing=20)
-        self.columns.append(self._build_stage())
-        self.columns.append(self.grid_scroll)
-        self.grid_scroll.set_child(self.content)
-        # narrow windows: everything in one scrolling column, the stage first
-        self.wall_page = Adw.Bin(child=self.columns)
+        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=30)
+        self.stage = self._build_stage()
+        self.wall_page = SidePage(self.stage, self.content)
 
         # two tabs: the desktop wallpaper, and the login screen
         from .gui_login import LoginPage
@@ -336,12 +330,12 @@ class Window(Adw.ApplicationWindow):
         self.set_size_request(360, 420)
 
         narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 760sp"))
-        narrow.connect("apply", lambda *_: self._set_narrow(True))
-        narrow.connect("unapply", lambda *_: self._set_narrow(False))
+        narrow.connect("apply", lambda *_: self._set_shape("wide"))
+        narrow.connect("unapply", lambda *_: self._set_shape("side"))
         self.add_breakpoint(narrow)
         tiny = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 560sp"))
-        tiny.connect("apply", lambda *_: self._set_narrow(True))
-        tiny.connect("unapply", lambda *_: self._set_narrow(False))
+        tiny.connect("apply", lambda *_: self._set_shape("tall"))
+        tiny.connect("unapply", lambda *_: self._set_shape("side"))
         tiny.add_setter(header, "title-widget", Adw.WindowTitle(title="Mural"))
         tiny.add_setter(bottom, "reveal", True)
         self.add_breakpoint(tiny)
@@ -397,30 +391,14 @@ class Window(Adw.ApplicationWindow):
         self.where.append(self.every_btn)
         self.where.append(self.where_label)
 
-        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.START)
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         for w in (self.name_label, self.why_label, controls, self.where):
             info.append(w)
-        self.stage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, width_request=330, hexpand=False,
-                             margin_start=24, margin_top=14, margin_bottom=16)
-        self.stage.append(self.screens)
-        self.stage.append(info)
-        return self.stage
+        return Side(self.screens, info)
 
-    def _set_narrow(self, narrow):
-        """One column on narrow windows: the stage scrolls away with the grid."""
-        self.login_page.set_narrow(narrow)
-        inside = self.stage.get_parent() is self.content
-        if narrow == inside:
-            return
-        self.stage.get_parent().remove(self.stage)
-        self.stage.set_margin_start(0 if narrow else 24)
-        self.stage.set_size_request(-1 if narrow else 330, -1)
-        self.content.set_margin_start(16 if narrow else 4)
-        self.content.set_margin_end(16 if narrow else 24)
-        if narrow:
-            self.content.prepend(self.stage)
-        else:
-            self.columns.prepend(self.stage)
+    def _set_shape(self, shape):
+        self.wall_page.set_shape(shape)
+        self.login_page.set_shape(shape)
 
     def _drop_hint(self, on):
         hint = getattr(self, "drop_here", None)

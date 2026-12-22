@@ -5,6 +5,7 @@
   </clipPath></defs>
   <rect x="8" y="12" width="112" height="108" rx="25" fill="#0c1d21"/>
   <rect x="8" y="8" width="112" height="109" rx="25" fill="#2a4f57"/>
+  <g transform="translate(-1 6) scale(.93)">
   <g clip-path="url(#paint)">
     <rect x="18" y="20" width="76" height="90" fill="#f7b267"/>
     <circle cx="44" cy="50" r="12" fill="#fff0cf"/>
@@ -16,4 +17,5 @@
   <rect x="108" y="63" width="12" height="32" rx="6" fill="#f2c14e"/>
   <rect x="78" y="22" width="19" height="42" rx="5" fill="#f7b267"/>
   <rect x="81.500" y="25" width="4.500" height="36" rx="2.250" fill="#fff" opacity=".45"/>
+  </g>
 </svg>
