@@ -41,18 +41,24 @@ def daemon_action(name):
                      GLib.Variant("(sava{sv})", (name, [], {})), None, 0, 3000, None)
 
 
-def start_daemon(wait=6.0):
+def spawn_daemon():
+    """Launch the daemon, on its own and logging to daemon.log. It takes a moment to come up."""
     import subprocess
-    if daemon_running():
-        return True
     log_path = const.STATE_DIR / "daemon.log"
     const.STATE_DIR.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     pkg_root = str(Path(__file__).resolve().parent.parent)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (pkg_root, env.get("PYTHONPATH")) if p)
     with open(log_path, "ab") as log:
-        subprocess.Popen([sys.executable, "-m", "mural.daemon"], stdin=subprocess.DEVNULL, stdout=log,
-                         stderr=log, env=env, start_new_session=True, close_fds=True)
+        return subprocess.Popen([sys.executable, "-m", "mural.daemon"], stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=log, env=env, start_new_session=True, close_fds=True)
+
+
+def start_daemon(wait=6.0):
+    """Launch the daemon and wait until it is up."""
+    if daemon_running():
+        return True
+    spawn_daemon()
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         if daemon_running():

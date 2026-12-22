@@ -14,7 +14,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import config, const, jobs, library, palette, thumbs  # noqa: E402
-from .cli import daemon_action, daemon_running, read_status, start_daemon  # noqa: E402
+from .cli import daemon_running, read_status  # noqa: E402
 from .watch import DaemonWatch  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -127,7 +127,7 @@ def add_to_library(path):
     return dest
 
 
-def apply(ref, screen=ALL_SCREENS):
+def save_choice(ref, screen=ALL_SCREENS):
     cfg = config.load()
     if screen == ALL_SCREENS:
         cfg["wallpaper"] = ref
@@ -135,10 +135,6 @@ def apply(ref, screen=ALL_SCREENS):
     else:
         cfg["monitors"][screen] = ref
     config.save(cfg)
-    if daemon_running():
-        daemon_action("reload")
-    else:
-        start_daemon()
 
 
 def status_text(status):
@@ -471,7 +467,11 @@ class Window(Adw.ApplicationWindow):
 
     # -- actions ---------------------------------------------------------------------------
     def choose(self, wp):
-        apply(wp.ref, self.screen)
+        save_choice(wp.ref, self.screen)
+        if self.daemon.on:
+            self.daemon.send("reload")
+        else:
+            self.turn_on()
         where = "" if self.screen == ALL_SCREENS else f" on {self.screen}"
         self.toasts.add_toast(Adw.Toast(title=f"{wp.name}{where}", timeout=2))
         self.mark_current()
@@ -479,23 +479,20 @@ class Window(Adw.ApplicationWindow):
 
     def toggle_pause(self):
         st = read_status() or {}
-        if not daemon_running():
+        if not self.daemon.running:
             self.turn_on()
             return
-        daemon_action("resume" if st.get("manual_pause") else "pause")
+        self.daemon.send("resume" if st.get("manual_pause") else "pause")
 
     def _on_power(self, sw, _p):
         if sw.get_active():
             self.turn_on()
         else:
-            if daemon_running():
-                daemon_action("quit")
+            self.daemon.quit()
             GLib.timeout_add(700, self._on_changed)
 
     def turn_on(self):
-        if not start_daemon():
-            self.toasts.add_toast(Adw.Toast(title="Mural couldn't start on this desktop", timeout=4))
-        GLib.timeout_add(800, self._on_changed)
+        self.daemon.start(lambda: self.toast("Mural couldn't start on this desktop", 4))
 
     def pick_files(self):
         dialog = Gtk.FileDialog(title="Add videos or images")
@@ -547,11 +544,11 @@ class Window(Adw.ApplicationWindow):
         self.mark_current()
 
     def refresh_status(self):
-        running = self.daemon.running
+        running, on = self.daemon.running, self.daemon.on
         st = read_status() if running else None
-        cls, text = status_text(st)
+        cls, text = status_text(st) if st or not on else ("off", "Starting…")
         self.power.handler_block(self._power_sig)          # reflect the real state without re-triggering
-        self.power.set_active(running)
+        self.power.set_active(on)
         self.power.handler_unblock(self._power_sig)
         self.status_label.set_label(text)
         for c in ("paused", "off"):
@@ -582,8 +579,9 @@ class Window(Adw.ApplicationWindow):
 
 # -- preferences ---------------------------------------------------------------------------------
 class Preferences(Adw.PreferencesDialog):
-    def __init__(self):
+    def __init__(self, daemon):
         super().__init__(title="Preferences")
+        self.daemon = daemon
         self.cfg = config.load()
         page = Adw.PreferencesPage()
 
@@ -627,8 +625,7 @@ class Preferences(Adw.PreferencesDialog):
         self.cfg = config.load()
         self.cfg.update(changes)
         config.save(self.cfg)
-        if daemon_running():
-            daemon_action("reload")
+        self.daemon.send("reload")
 
 
 # -- application -----------------------------------------------------------------------------
@@ -644,7 +641,7 @@ class App(Adw.Application):
         css.load_from_string(CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        for name, cb, ptype in (("preferences", lambda *_: Preferences().present(self.window), None),
+        for name, cb, ptype in (("preferences", lambda *_: Preferences(self.window.daemon).present(self.window), None),
                                 ("about", lambda *_: self.about(), None),
                                 ("remove", self.remove, GLib.VariantType.new("s"))):
             a = Gio.SimpleAction.new(name, ptype)
