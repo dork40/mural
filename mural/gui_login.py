@@ -6,12 +6,99 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
-from . import library, lock, login  # noqa: E402
+from . import jobs, library, lock, login  # noqa: E402
+from .stage import Ratio, Side, SidePage, Wall, load_thumbnail, make_preview, paint_of  # noqa: E402
 
 KIND_LABEL = {"shader": "Animated", "video": "Video", "image": "Image"}
 QUALITY_KEYS = ["sharp", "balanced", "light"]
+THUMB_JOBS = jobs.Workers(2)
+
+
+class WallPicker(Gtk.FlowBox):
+    """The wallpapers as small pictures; one is picked. on_pick() when that changes."""
+
+    def __init__(self, on_pick):
+        super().__init__(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, min_children_per_line=2,
+                         max_children_per_line=5, column_spacing=12, row_spacing=12)
+        self.on_pick = on_pick
+        self.buttons = []
+        self.refs = []
+
+    def fill(self, walls, palette):
+        refs = [w.ref for w in walls]
+        if refs == self.refs:
+            return
+        self.refs = refs
+        self.remove_all()
+        self.buttons = []
+        for w in walls:
+            b = Gtk.ToggleButton(css_classes=["flat", "wall-card", "pick"], tooltip_text=f"{w.name}, "
+                                 f"{KIND_LABEL[w.kind].lower()}")
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+            pic, view = make_preview(w, palette, hover_on=b)
+            if view is None and w.kind != "shader":
+                load_thumbnail(THUMB_JOBS, w, pic)
+            box.append(Ratio(pic, natural=132, minimum=90, css_classes=["thumb-frame"]))
+            box.append(Gtk.Label(label=w.name, ellipsize=3, max_width_chars=1, hexpand=True, xalign=0))
+            b.set_child(box)
+            if self.buttons:
+                b.set_group(self.buttons[0])
+            b.connect("toggled", lambda b: b.get_active() and self.on_pick())
+            self.buttons.append(b)
+            self.append(b)
+
+    def get_selected(self):
+        return next((i for i, b in enumerate(self.buttons) if b.get_active()), -1)
+
+    def set_selected(self, i):
+        if 0 <= i < len(self.buttons):
+            self.buttons[i].set_active(True)
+
+
+class LoginMonitor(Gtk.Widget):
+    """A monitor on the painted wall, showing the login screen that is being put together."""
+
+    ASPECT = 0.74
+
+    def __init__(self, screen):
+        super().__init__(overflow=Gtk.Overflow.HIDDEN)
+        self.aspect = self.ASPECT
+        self.wall = Wall()
+        self.wall.on = True
+        self.wall.set_parent(self)
+        self.screen = screen
+        screen.set_parent(self)
+
+    def do_get_request_mode(self):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_measure(self, orientation, for_size):
+        self.wall.measure(orientation, -1)
+        self.screen.measure(orientation, -1)
+        if orientation == Gtk.Orientation.HORIZONTAL:
+            return 200, 330, -1, -1
+        n = round((for_size if for_size > 0 else 330) * self.aspect)
+        return n, n, -1, -1
+
+    def do_size_allocate(self, w, h, _baseline):
+        sw = min(w * 0.74, h * 1.12)
+        sh = sw / 1.6
+        x, floor = w * 0.09, h * 0.90
+        y = floor - h * 0.11 - sh
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = round(x), round(y), round(sw), round(sh)
+        self.screen.size_allocate(rect, -1)
+        self.wall.stands = [(x + sw / 2, y + sh, sw * 0.8, floor - y - sh)]
+        self.wall.allocate(w, h, -1, None)
+        self.wall.queue_draw()
+
+    def do_dispose(self):
+        for w in (self.wall, self.screen):
+            if w is not None:
+                w.unparent()
+        self.wall = self.screen = None
 
 
 class LoginPage(Gtk.Box):
@@ -23,55 +110,84 @@ class LoginPage(Gtk.Box):
         self.busy = False
 
         if not login.sddm_installed():
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            box.append(Adw.StatusPage(icon_name="system-lock-screen-symbolic", vexpand=not lock.hyprlock_installed(),
-                                      title="Your login screen isn't SDDM",
-                                      description="Mural can change the login screen on systems that use SDDM "
-                                                  "(KDE, most Arch and Hyprland setups). Yours uses something else."))
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=16, margin_bottom=24,
+                          margin_start=24, margin_end=24, valign=Gtk.Align.CENTER, vexpand=True)
+            field = Gtk.Image(icon_name="system-lock-screen-symbolic", pixel_size=34, css_classes=["screen-off"])
+            glass = Adw.Bin(css_classes=["glass"], child=field)
+            wall = LoginMonitor(Adw.Bin(css_classes=["screen"], child=glass))
+            wall.wall.on = False
+            box.append(Adw.Clamp(maximum_size=320, child=wall))
+            box.append(Gtk.Label(label="Your login screen isn't SDDM", wrap=True, justify=Gtk.Justification.CENTER,
+                                 css_classes=["empty-title"], margin_top=14))
+            box.append(Gtk.Label(label="Mural can change the login screen on systems that use SDDM (KDE, most Arch "
+                                       "and Hyprland setups). Yours uses something else.", wrap=True,
+                                 justify=Gtk.Justification.CENTER, max_width_chars=52, css_classes=["quiet"]))
             if lock.hyprlock_installed():
-                lock_page = Adw.PreferencesPage()
-                lock_page.add(self._lock_group())
-                box.append(lock_page)
-            self.append(box)
+                group = self._lock_group()
+                group.set_margin_top(24)
+                box.append(Adw.Clamp(maximum_size=560, child=group))
+            self.append(Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=box, vexpand=True))
             return
 
-        page = Adw.PreferencesPage()
-        self.append(page)
-
-        # -- a live preview, with a sketch of the login box over it ----------------------------
-        top = Adw.PreferencesGroup()
-        self.preview_frame = Adw.Bin(height_request=300, css_classes=["login-preview"])
-        self.preview_frame.set_overflow(Gtk.Overflow.HIDDEN)
+        # -- on the left what it will look like and the buttons, on the right the choices -------
+        self.preview_frame = Adw.Bin(css_classes=["glass"], overflow=Gtk.Overflow.HIDDEN)
         overlay = Gtk.Overlay(child=self.preview_frame)
-        sketch = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, halign=Gtk.Align.START,
-                         valign=Gtk.Align.CENTER, margin_start=36, can_target=False, css_classes=["login-sketch"])
+        sketch = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, halign=Gtk.Align.START,
+                         valign=Gtk.Align.CENTER, margin_start=20, can_target=False)
         self.clock = Gtk.Label(xalign=0, css_classes=["sketch-clock"])
+        big = Pango.AttrList()
+        big.insert(Pango.attr_scale_new(2.1))
+        self.clock.set_attributes(big)
         sketch.append(self.clock)
-        sketch.append(Gtk.Box(css_classes=["sketch-field"], width_request=190, height_request=24))
-        sketch.append(Gtk.Box(css_classes=["sketch-field", "focus"], width_request=190, height_request=24))
+        sketch.append(Gtk.Box(css_classes=["sketch-field"], width_request=92, height_request=14))
+        sketch.append(Gtk.Box(css_classes=["sketch-field", "focus"], width_request=92, height_request=14))
         overlay.add_overlay(sketch)
-        top.add(overlay)
-        self.now_label = Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"], margin_top=10)
-        top.add(self.now_label)
-        page.add(top)
+        self.monitor = LoginMonitor(Adw.Bin(css_classes=["screen"], child=overlay, overflow=Gtk.Overflow.HIDDEN))
         self._tick_clock()
         GLib.timeout_add_seconds(20, self._tick_clock)
 
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.pick_label = Gtk.Label(xalign=0, wrap=True, lines=2, ellipsize=3, max_width_chars=1,
+                                    css_classes=["stage-name"])
+        side.append(self.pick_label)
+        self.now_label = Gtk.Label(xalign=0, wrap=True, max_width_chars=1, css_classes=["quiet"])
+        side.append(self.now_label)
+        self.apply_btn = Gtk.Button(label="Use on login screen", css_classes=["suggested-action", "primary-action"],
+                                    margin_top=10)
+        self.apply_btn.connect("clicked", lambda *_: self.apply())
+        side.append(self.apply_btn)
+        self.preview_btn = Gtk.Button(label="Preview", css_classes=["primary-action"])
+        self.preview_btn.set_tooltip_text("Show the login screen in a window, exactly as SDDM draws it "
+                                          "(press Esc to close it). Doesn't change anything.")
+        self.preview_btn.connect("clicked", lambda *_: self.preview())
+        side.append(self.preview_btn)
+        self.restore_btn = Gtk.Button(label="Put my old login screen back", css_classes=["flat", "primary-action"])
+        self.restore_btn.connect("clicked", lambda *_: self.restore())
+        side.append(self.restore_btn)
+
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=28)
+        self.page = SidePage(Side(self.monitor, side), page)
+        self.append(self.page)
+
         # -- choices ---------------------------------------------------------------------------
-        bg = Adw.PreferencesGroup(title="Background",
-                                  description="Animated ones are drawn live, so they run at your screen's full "
-                                              "refresh rate. Videos never make a sound.")
-        self.choice = Adw.ComboRow(title="Wallpaper")
-        self.choice.connect("notify::selected", lambda *_: self._on_choice())
-        bg.add(self.choice)
+        bg = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        head.append(Gtk.Label(label="Behind the login box", xalign=0, css_classes=["section-title"]))
+        head.append(Gtk.Label(label="Animated ones are drawn live at your screen's full refresh rate. Videos never "
+                                    "make a sound.", xalign=0, wrap=True, css_classes=["quiet"]))
+        bg.append(head)
+        self.choice = WallPicker(self._on_choice)
+        bg.append(self.choice)
+        page.append(bg)
+        self.quality_group = Adw.PreferencesGroup()
         self.quality = Adw.ComboRow(title="Quality", subtitle="Animated backgrounds are soft, so Balanced looks "
                                                               "the same as Sharp for less GPU",
                                     model=Gtk.StringList.new(["Sharp", "Balanced", "Light"]))
         self.quality.set_selected(1)
-        bg.add(self.quality)
-        page.add(bg)
+        self.quality_group.add(self.quality)
+        page.append(self.quality_group)
 
-        disp = Adw.PreferencesGroup(title="Screen",
+        disp = Adw.PreferencesGroup(title="Screen size and speed",
                                     description="SDDM normally starts the login screen at 60 Hz. Pick what it "
                                                 "should use instead.")
         self.modes = login.screen_modes()
@@ -85,29 +201,20 @@ class LoginPage(Gtk.Box):
         self.res_row.connect("notify::selected", lambda *_: self._on_res())
         disp.add(self.res_row)
         disp.add(self.rate_row)
-        page.add(disp)
+        page.append(disp)
         self._load_mode(login.login_display())
 
         if lock.hyprlock_installed():
-            page.add(self._lock_group())
+            page.append(self._lock_group())
 
-        actions = Adw.PreferencesGroup()
-        box = Gtk.Box(spacing=10, halign=Gtk.Align.END)
-        self.restore_btn = Gtk.Button(label="Put my old login screen back", css_classes=["flat"])
-        self.restore_btn.connect("clicked", lambda *_: self.restore())
-        self.preview_btn = Gtk.Button(label="Preview", css_classes=["pill"])
-        self.preview_btn.set_tooltip_text("Show the login screen in a window, exactly as SDDM draws it "
-                                          "(press Esc to close it). Doesn't change anything.")
-        self.preview_btn.connect("clicked", lambda *_: self.preview())
-        self.apply_btn = Gtk.Button(label="Use on login screen", css_classes=["suggested-action", "pill"])
-        self.apply_btn.connect("clicked", lambda *_: self.apply())
-        box.append(self.restore_btn)
-        box.append(self.preview_btn)
-        box.append(self.apply_btn)
-        actions.add(box)
-        page.add(actions)
+        self._show_state(login.current_state())
+        self._loaded = False              # the pictures wait until the tab is opened
+        self.connect("map", lambda *_: self._loaded or self.reload())
+        self.connect("map", lambda *_: self.page.start_at_top())
 
-        self.reload()
+    def set_shape(self, shape):
+        if hasattr(self, "page"):
+            self.page.set_shape(shape)
 
     # -- screen mode ---------------------------------------------------------------------------
     def _rates(self):
@@ -164,21 +271,24 @@ class LoginPage(Gtk.Box):
             return
         state = login.current_state()
         self.walls = [w for w in library.list_all() if w.kind == "shader" or w.kind in ("video", "image")]
-        names = [f"{w.name}  ·  {KIND_LABEL[w.kind]}" for w in self.walls]
-        self.choice.set_model(Gtk.StringList.new(names))
+        self._loaded = True
+        before = self._selected() if self.choice.refs else None
+        self.choice.fill(self.walls, self.window.palette)
         pick = 0
         if state["wallpaper"]:
             pick = next((i for i, w in enumerate(self.walls) if w.name == state["wallpaper"]), 0)
+        if before is not None:            # coming back to the tab keeps what you were about to use
+            pick = next((i for i, w in enumerate(self.walls) if w.ref == before.ref), pick)
         self.choice.set_selected(pick)
         self._show_state(state)
         self._on_choice()
 
     def _show_state(self, state):
         if state["mural"]:
-            text = f"Your login screen now: {state['wallpaper'] or 'Mural'}"
+            text = f"On your login screen now: {state['wallpaper'] or 'Mural'}"
             text += self.mode_text(login.login_display())
         else:
-            text = f"Your login screen now: the “{state['theme']}” theme. Pick a background and press Use."
+            text = f"On your login screen now: the “{state['theme']}” theme."
         if not login.sddm_active():
             text += "\nSDDM is installed but isn't what starts at boot, so you won't see this until it is."
         self.now_label.set_label(text)
@@ -190,7 +300,9 @@ class LoginPage(Gtk.Box):
 
     def _on_choice(self):
         wp = self._selected()
-        self.quality.set_visible(bool(wp and wp.kind == "shader"))
+        self.quality_group.set_visible(bool(wp and wp.kind == "shader"))
+        self.pick_label.set_label(wp.name if wp else "Nothing picked")
+        paint_of(wp, self.window.palette, lambda colour: self.monitor.wall.set_state(True, colour))
         if self.preview_view is not None:
             self.preview_view.stop() if hasattr(self.preview_view, "stop") else None
         self.preview_view = None
@@ -286,7 +398,7 @@ class LoginPage(Gtk.Box):
             self._preview_done(e.message)
             return False
         self._preview_done(None)
-        self.window.toast("Preview open — press Esc to close it")
+        self.window.toast("Preview open. Press Esc to close it")
         return False
 
     def _preview_done(self, err):
@@ -377,7 +489,7 @@ class LoginPage(Gtk.Box):
                 ok = False
             if toast:
                 GLib.idle_add(self.window.toast,
-                              "Lock image updated" if ok else "Couldn't update it — is Mural running?")
+                              "Lock image updated" if ok else "Couldn't update it. Is Mural running?")
         threading.Thread(target=work, daemon=True).start()
 
     def restore(self):
