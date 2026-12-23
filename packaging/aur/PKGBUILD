@@ -16,7 +16,7 @@ optdepends=('gst-plugin-va: hardware video decoding (much less CPU)'
             'qt6-shadertools: animated wallpapers on the SDDM login screen'
             'qt6-multimedia: videos on the SDDM login screen')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('ea71868b2ba5e0ea15649ead4a2f6c1e1aa445dbc54491a3235d9544d8f4a2b7')
+sha256sums=('db0522a6aa4a770a753295af84a129b9dc466393fec94c68f2f1716945e410c1')
 
 build() {
     cd "$pkgname-$pkgver"
