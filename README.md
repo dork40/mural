@@ -97,3 +97,6 @@ Measured on a Ryzen laptop with a Radeon RX 7700S, 1920×1200:
 
 GPL-3.0-or-later. The built-in animated wallpapers are original. The videos are cut from NASA's
 public-domain "Earth in 4K" films from the International Space Station; NASA doesn't endorse Mural.
+
+In short: free to use, change and fork, without any warranty, and at your own risk.
+See the [disclaimer](DISCLAIMER.md).
