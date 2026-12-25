@@ -221,8 +221,8 @@ from gi.repository import Gst
 CLIP = ("AAAAAWdkAA2ssgKD9gIgAAADACAAAAeB4oVJAAAAAWjrw8siwAAAAWWIhAr//vZzfCVyWON5kvcs"
         "vy6Ely/YgwfWgADFOgk56vm7uVFAEhAAApIeVhoJDSnEZHm6HQAAAAFBmjsQn/3xAAAf4A==")
 Gst.init(None)
-pipe = Gst.parse_launch("appsrc name=src caps=video/x-h264,stream-format=byte-stream,width=320,height=240,"
-                        "framerate=30/1 ! decodebin ! fakesink")
+pipe = Gst.parse_launch("appsrc name=src caps=video/x-h264,stream-format=byte-stream,alignment=au,width=320,"
+                        "height=240,framerate=30/1 ! decodebin ! fakesink")
 pipe.set_state(Gst.State.PAUSED)
 src = pipe.get_by_name("src")
 src.emit("push-buffer", Gst.Buffer.new_wrapped(base64.b64decode(CLIP)))
