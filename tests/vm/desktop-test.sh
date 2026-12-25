@@ -28,7 +28,7 @@ case $de in
   gnome)    pkgs="gnome-shell gnome-session gnome-console gdm"; proc=gnome-shell; session="" ;;
   *) echo "unknown desktop $de"; exit 2 ;;
 esac
-common="python python-gobject gtk4 gtk4-layer-shell python-opengl gst-plugin-gtk4 gst-plugins-base gst-plugins-good gst-libav python-xlib python-i3ipc mesa ttf-dejavu"
+common="python python-gobject gtk4 gtk4-layer-shell gst-plugin-gtk4 gst-plugins-base gst-plugins-good gst-libav python-xlib python-i3ipc mesa ttf-dejavu"
 
 : > "$LOG"
 mkdir -p "$W/shots"
