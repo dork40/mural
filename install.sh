@@ -120,7 +120,7 @@ install_deps() {
         fi ;;
     debian)
         sudo apt-get update -q
-        # older releases (Debian 12, Ubuntu 22.04) have all the names, but the window can't open there
+        # with the older GTK of Debian 12 or Ubuntu 22.04 the window can't open
         local gtk adw
         gtk=$(apt_version gir1.2-gtk-4.0) adw=$(apt_version gir1.2-adw-1)
         gtk=${gtk:-0} adw=${adw:-0}
