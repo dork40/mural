@@ -209,7 +209,9 @@ def main():
                     src = "void main(){ fragColor = vec4(uBackground, 1.0); }"
                 return ShaderView(src, self.palette, self.cfg["fps"])
             if wp.kind == "video":
-                return video_view(wp.path)
+                view = video_view(wp.path)
+                view.on_error = self.write_status         # so the window can say it
+                return view
             return ImageView(wp.path)
 
         def apply_wallpapers(self):
