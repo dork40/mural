@@ -1,4 +1,4 @@
-"""Plays a clip with Mural's video view: video_drive.py sink|gtk|none <clip>. Run by test_videos.py."""
+"""Plays a clip with Mural's video view: video_drive.py sink|gtk|none <clip> [undecodable]. Run by test_videos.py."""
 import sys
 import time
 from pathlib import Path
@@ -8,13 +8,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from mural import render  # noqa: E402
 from gi.repository import GLib, Gst, Gtk  # noqa: E402
 
-player, clip = sys.argv[1:]
+player, clip, *undecodable = sys.argv[1:]
 Gtk.init()
 render.init_gst(Gst)
 if player != "sink":
     sink = Gst.Registry.get().lookup_feature("gtk4paintablesink")
     if sink:                                     # as on Ubuntu 24.04
         Gst.Registry.get().remove_feature(sink)
+if undecodable:
+    registry = Gst.Registry.get()
+    decoders = Gst.ElementFactory.list_get_elements(Gst.ELEMENT_FACTORY_TYPE_DECODER, Gst.Rank.NONE)
+    for f in Gst.ElementFactory.list_filter(decoders, Gst.Caps.from_string("video/x-vp8"), Gst.PadDirection.SINK, False):
+        registry.remove_feature(f)
 found = render.video_player()
 if found != (None if player == "none" else player):
     print(f"no {player} here, but {found}")
@@ -39,6 +44,22 @@ view = render.video_view(clip)
 if player == "none":
     assert view.error == render.NO_VIDEO_PLAYER
     view.pause()
+    view.resume()
+    view.stop()
+    print("video ok, told")
+    sys.exit(0)
+
+if undecodable:
+    told = []
+    view.on_error = lambda: told.append(view.error)
+    win = Gtk.Window(child=view)
+    win.present()
+    end = time.monotonic() + 20
+    while not told and time.monotonic() < end:
+        spin(0.05)
+    spin(0.5)
+    assert len(told) == 1 and told[0].startswith("Nothing installed here can decode this video"), told
+    assert "VP8" in told[0] or player == "gtk" and "sound" in clip, told
     view.resume()
     view.stop()
     print("video ok, told")
