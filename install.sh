@@ -48,10 +48,10 @@ done
 install_deps() {
     case $family in
     arch)
-        sudo pacman -S --needed --noconfirm python python-gobject python-cairo gtk4 libadwaita gtk4-layer-shell python-opengl \
+        sudo pacman -S --needed --noconfirm python python-gobject python-cairo gtk4 libadwaita gtk4-layer-shell \
             gst-plugin-gtk4 gst-plugins-base gst-plugins-good gst-libav gst-plugin-va python-xlib python-i3ipc qt6-shadertools qt6-multimedia ;;
     fedora)
-        local p="python3-gobject python3-cairo gtk4 libadwaita gtk4-layer-shell python3-pyopengl gstreamer1-plugins-base gstreamer1-plugins-good
+        local p="python3-gobject python3-cairo gtk4 libadwaita gtk4-layer-shell gstreamer1-plugins-base gstreamer1-plugins-good
                  gstreamer1-plugin-gtk4 gstreamer1-plugin-libav gstreamer1-plugins-bad-free python3-xlib python3-i3ipc"
         if [[ -e /run/ostree-booted ]]; then
             note "atomic system (Silverblue/Bazzite/...): layering with rpm-ostree, a reboot finishes it"
@@ -63,7 +63,7 @@ install_deps() {
         fi ;;
     debian)
         sudo apt-get update -q
-        local p="python3 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 python3-opengl
+        local p="python3 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
                  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-gtk4
                  python3-xlib python3-i3ipc"
         # layer-shell and VA-API decoding are newer packages: add them when the release has them
@@ -73,12 +73,12 @@ install_deps() {
         # shellcheck disable=SC2086
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $p ;;
     suse)
-        sudo zypper -n install python3-gobject python3-gobject-cairo typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 gtk4-layer-shell typelib-1_0-Gtk4LayerShell-1_0 \
-            python3-PyOpenGL gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugin-gtk4 gstreamer-plugins-libav \
+        sudo zypper -n install python3-gobject python3-gobject-cairo typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 libgtk4-layer-shell0 typelib-1_0-Gtk4LayerShell-1_0 \
+            typelib-1_0-Gst-1_0 gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugins-rs gstreamer-plugins-libav \
             python3-python-xlib python3-i3ipc ;;
     *)
         die "don't know how to install packages on '${PRETTY_NAME:-this system}'. Install by hand:
-  PyGObject, GTK 4, gtk4-layer-shell, PyOpenGL, GStreamer (base, good, libav, gtk4 sink), python-xlib
+  PyGObject, GTK 4, gtk4-layer-shell, GStreamer (base, good, libav, gtk4 sink), python-xlib
 then run again with --no-deps" ;;
     esac
 }
@@ -148,7 +148,7 @@ if [[ ${desk,,} == *gnome* ]] || command -v gnome-shell >/dev/null; then
 fi
 
 # -- check it runs ----------------------------------------------------------------------
-/usr/bin/python3 -c 'import gi; gi.require_version("Gtk","4.0"); gi.require_version("Adw","1"); gi.require_version("Gst","1.0"); from gi.repository import Gtk, Adw, Gst; import OpenGL' \
+PYTHONPATH="$APP${PYTHONPATH:+:$PYTHONPATH}" /usr/bin/python3 -c 'import gi; gi.require_version("Gtk","4.0"); gi.require_version("Adw","1"); gi.require_version("Gst","1.0"); from gi.repository import Gtk, Adw, Gst; from mural import gl, render' \
     || die "a dependency is missing (see the error above)"
 
 printf '\n%sMural is installed.%s Open it from your app menu to pick a wallpaper.\n' "$b" "$r"

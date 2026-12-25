@@ -1,7 +1,7 @@
 pkgbase = mural
 	pkgdesc = Live wallpapers for Linux: shaders, videos and pictures on Hyprland, Sway, KDE, GNOME, XFCE and more
 	pkgver = 0.4.0
-	pkgrel = 1
+	pkgrel = 2
 	url = https://github.com/dork40/mural
 	arch = any
 	license = GPL-3.0-or-later
@@ -17,7 +17,6 @@ pkgbase = mural
 	depends = gtk4
 	depends = libadwaita
 	depends = gtk4-layer-shell
-	depends = python-opengl
 	depends = gst-plugin-gtk4
 	depends = gst-plugins-base
 	depends = gst-plugins-good

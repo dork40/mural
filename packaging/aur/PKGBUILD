@@ -1,12 +1,12 @@
 # Maintainer: dork40 <213346863+dork40@users.noreply.github.com>
 pkgname=mural
 pkgver=0.4.0
-pkgrel=1
+pkgrel=2
 pkgdesc="Live wallpapers for Linux: shaders, videos and pictures on Hyprland, Sway, KDE, GNOME, XFCE and more"
 arch=('any')
 url="https://github.com/dork40/mural"
 license=('GPL-3.0-or-later')
-depends=('python' 'python-gobject' 'python-cairo' 'glib2' 'gdk-pixbuf2' 'gtk4' 'libadwaita' 'gtk4-layer-shell' 'python-opengl'
+depends=('python' 'python-gobject' 'python-cairo' 'glib2' 'gdk-pixbuf2' 'gtk4' 'libadwaita' 'gtk4-layer-shell'
          'gst-plugin-gtk4' 'gst-plugins-base' 'gst-plugins-good' 'gst-libav')
 makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
 optdepends=('gst-plugin-va: hardware video decoding (much less CPU)'
