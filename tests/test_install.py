@@ -227,6 +227,39 @@ def test_too_old_a_release_is_told_before_anything_is_installed(tmp_path):
     assert not (tmp_path / "home/.local/share/mural/app").exists()
 
 
+# -- openSUSE, where Leap has fewer packages than Tumbleweed --------------------------------------
+LAYER_SHELL = {"libgtk4-layer-shell0", "typelib-1_0-Gtk4LayerShell-1_0"}
+
+
+def zypper_install(tmp_path, missing=(), broken=""):
+    """Runs install.sh against a pretend zypper without the `missing` packages. Like the real one it gives 104
+    for a package it can't find, and then installs nothing. Gives what was installed."""
+    m = Machine(tmp_path)
+    (m.root / "etc/os-release").write_text('ID="opensuse-leap"\nID_LIKE="suse opensuse"\nPRETTY_NAME="Test Leap"\n')
+    wanted = tmp_path / "wanted"
+    lacks = "".join(f'case " $* " in *" {name} "*) exit 104 ;; esac\n' for name in missing)
+    m.tool("zypper", f'case " $* " in *" search "*) {broken or ":"} ;; esac\n{lacks}'
+                     f'case " $* " in *" install "*) echo "$@" > "{wanted}" ;; esac')
+    r = m.run()
+    return r, set(wanted.read_text().split()) if wanted.exists() else set()
+
+
+@not_root
+@pytest.mark.parametrize("missing", [LAYER_SHELL, set()], ids=["leap", "tumbleweed"])
+def test_zypper_is_only_asked_for_what_the_release_has(tmp_path, missing):
+    r, wanted = zypper_install(tmp_path, missing)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert wanted & LAYER_SHELL == LAYER_SHELL - missing
+    assert {"python3-base", "typelib-1_0-Gtk-4_0", "gstreamer-plugins-rs", "gstreamer-plugins-bad", "glycin-loaders"} <= wanted
+
+
+@not_root
+def test_a_failed_zypper_search_leaves_nothing_out(tmp_path):
+    """Only "not found" means the release lacks it. After anything else zypper itself should say what's wrong."""
+    r, wanted = zypper_install(tmp_path, broken="exit 7")
+    assert r.returncode == 0 and LAYER_SHELL <= wanted, r.stdout + r.stderr
+
+
 @not_root
 def test_says_when_no_video_can_play(tmp_path):
     empty = tmp_path / "no-plugins"

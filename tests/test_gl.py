@@ -28,7 +28,9 @@ def test_shader_view_in_a_window():
         assert not os.environ.get("CI"), "CI must run this, but has no xvfb-run"
         pytest.skip("needs xvfb-run")
     env = {k: v for k, v in ENV.items() if k != "WAYLAND_DISPLAY"}
-    drive("xvfb-run", "-a", sys.executable, str(DRIVE), "window", env={**env, "GDK_BACKEND": "x11", "GSK_RENDERER": "gl"})
+    # openSUSE's xvfb-run gives a screen with 8 bits per pixel unless told otherwise, too few for OpenGL
+    drive("xvfb-run", "-a", "-s", "-screen 0 640x480x24", sys.executable, str(DRIVE), "window",
+          env={**env, "GDK_BACKEND": "x11", "GSK_RENDERER": "gl"})
 
 
 def test_pyopengl_is_not_loaded():
