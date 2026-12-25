@@ -103,7 +103,7 @@ Ubuntu 24.04, and what is built on it like Linux Mint 22, leaves out two things 
 Ubuntu 25.04 and Debian 13 have both.
 
 openSUSE Leap 16.0 has no gtk4-layer-shell either, so the first point is true there too. Videos play as
-usual. Tumbleweed has everything.
+usual. Tumbleweed has everything. Leap 15 is too old for Mural.
 
 ## How heavy is it?
 
