@@ -25,7 +25,8 @@ Live wallpapers for Linux: animated wallpapers, videos and pictures, on your des
 
 ## Install
 
-One command for Arch, Fedora, Ubuntu (24.04 or newer), Debian (13 or newer) and openSUSE (run it again to update):
+One command for Arch, Fedora, Ubuntu (24.04 or newer), Debian (13 or newer) and openSUSE
+(Tumbleweed or Leap 16.0; run it again to update):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/dork40/mural/main/install.sh | bash
@@ -100,6 +101,9 @@ Ubuntu 24.04, and what is built on it like Linux Mint 22, leaves out two things 
   0.4.0 only shows animated wallpapers and pictures there.
 
 Ubuntu 25.04 and Debian 13 have both.
+
+openSUSE Leap 16.0 has no gtk4-layer-shell either, so the first point is true there too. Videos play as
+usual. Tumbleweed has everything.
 
 ## How heavy is it?
 

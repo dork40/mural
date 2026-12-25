@@ -145,10 +145,21 @@ install_deps() {
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $p ;;
     suse)
         # plugins-bad has the H.264 decoder, the libav plugin comes without one here.
-        # glycin-loaders reads and writes the PNG thumbnails, and openSUSE's gdk-pixbuf doesn't ask for it
-        sudo zypper -n install python3-gobject python3-gobject-cairo typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 libgtk4-layer-shell0 typelib-1_0-Gtk4LayerShell-1_0 \
-            typelib-1_0-Gst-1_0 gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugins-bad gstreamer-plugins-rs \
-            gstreamer-plugins-libav glycin-loaders python3-python-xlib python3-i3ipc ;;
+        # glycin-loaders reads and writes the PNG thumbnails, and openSUSE's gdk-pixbuf doesn't ask for it.
+        # python3-base is /usr/bin/python3, which Leap 16.0 has in a package of its own
+        local p="python3-base python3-gobject python3-gobject-cairo typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 typelib-1_0-Gst-1_0
+                 gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugins-bad gstreamer-plugins-rs
+                 gstreamer-plugins-libav glycin-loaders python3-python-xlib python3-i3ipc"
+        # Leap 16.0 doesn't have these two, and zypper installs nothing when one name is unknown.
+        # 104 is its "not found"; after any other error they stay on the list, so zypper says what's wrong
+        local rc
+        for opt in libgtk4-layer-shell0 typelib-1_0-Gtk4LayerShell-1_0; do
+            rc=0
+            sudo zypper -n search -x "$opt" >/dev/null 2>&1 || rc=$?
+            [[ $rc == 104 ]] || p+=" $opt"
+        done
+        # shellcheck disable=SC2086
+        sudo zypper -n install $p ;;
     *)
         die "don't know how to install packages on '${PRETTY_NAME:-this system}'. Install by hand:
   PyGObject, GTK 4, gtk4-layer-shell, GStreamer (base, good, libav, gtk4 sink), python-xlib
@@ -295,7 +306,10 @@ fi
 if [[ ! -e /run/ostree-booted ]] && ! has_layer_shell; then
     say "Mural works on GNOME and on X11 desktops here, but not on Hyprland, Sway or KDE with Wayland"
     note "Those need gtk4-layer-shell, which isn't installed."
-    [[ $family != debian ]] || note "Ubuntu has it from 25.04 on, Debian from 13 on."
+    case $family in
+    debian) note "Ubuntu has it from 25.04 on, Debian from 13 on." ;;
+    suse) note "openSUSE Tumbleweed has it, Leap 16.0 doesn't." ;;
+    esac
 fi
 
 printf '\n%sMural is installed.%s Open it from your app menu to pick a wallpaper.\n' "$b" "$r"
