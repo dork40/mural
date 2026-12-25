@@ -193,11 +193,14 @@ def main():
             for conn, mon in current.items():
                 if conn not in self.windows:
                     log.info("screen %s added", conn)
-                    win = WallpaperWindow(self, mon, self.backend)
-                    self.windows[conn] = win
-                    win.present()
+                    self.open_window(conn, mon)
             self.apply_wallpapers()
             return GLib.SOURCE_REMOVE
+
+        def open_window(self, conn, monitor):
+            win = self.windows[conn] = WallpaperWindow(self, monitor, self.backend)
+            win.present()
+            return win
 
         # -- content ---------------------------------------------------------------
         def make_view(self, wp):
@@ -210,12 +213,12 @@ def main():
                 return ShaderView(src, self.palette, self.cfg["fps"])
             if wp.kind == "video":
                 view = video_view(wp.path)
-                view.on_error = self.write_status         # so the window can say it
+                view.on_error = self.on_view_error
                 return view
             return ImageView(wp.path)
 
         def apply_wallpapers(self):
-            for conn, win in self.windows.items():
+            for conn, win in list(self.windows.items()):
                 ref = config.wallpaper_for(self.cfg, conn)
                 wp = library.resolve(ref)
                 if wp is None:
@@ -224,9 +227,26 @@ def main():
                 if self.shown.get(conn) == wp.ref and win.view is not None:
                     continue
                 log.info("%s: %s (%s)", conn, wp.name, wp.kind)
+                if not win.get_visible():                # the last one failed: start with a fresh window
+                    win.close_wallpaper()
+                    win = self.open_window(conn, win.monitor)
                 win.set_view(self.make_view(wp))
                 self.shown[conn] = wp.ref
+            self.hide_failed()
             self.apply_pause()
+
+        def hide_failed(self):
+            """Our window is black without a picture or video, so let the normal wallpaper show instead.
+            A broken shader stays: it already draws a plain colour."""
+            for conn, win in self.windows.items():
+                if win.get_visible() and not isinstance(win.view, ShaderView) and getattr(win.view, "error", None):
+                    log.warning("%s: can't show %s, leaving the normal wallpaper", conn, self.shown.get(conn))
+                    win.set_visible(False)
+
+        def on_view_error(self):
+            """A video only fails after it was put up."""
+            self.hide_failed()
+            self.write_status()                          # so the app's window can say it
 
         def apply_pause(self):
             for conn, win in self.windows.items():
@@ -278,7 +298,7 @@ def main():
             """Save what each screen's wallpaper shows right now to ~/.cache/mural/snapshot-<screen>.png."""
             const.CACHE_DIR.mkdir(parents=True, exist_ok=True)
             for conn, win in self.windows.items():
-                view = win.view
+                view = win.view if win.get_visible() else None
                 w, h = (view.get_width(), view.get_height()) if view else (0, 0)
                 if not view or w <= 0 or h <= 0:
                     continue

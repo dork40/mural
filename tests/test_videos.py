@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -79,33 +80,103 @@ def test_error_text_is_one_sentence():
     assert "(H.264 (High 10 Profile))" in video_error(page) and "\n" not in video_error(page)
 
 
+class Desktop:
+    """The wallpaper process on a virtual screen whose own background, the "normal wallpaper", is white."""
+
+    def __init__(self, tmp_path, wallpaper):
+        if lacking := [t for t in ("dbus-run-session", "xvfb-run") if not shutil.which(t)]:
+            assert not os.environ.get("CI"), f"CI must run this, but has no {lacking}"
+            pytest.skip(f"needs {lacking}")
+        self.tmp = tmp_path
+        self.config = tmp_path / "config/mural/config.json"
+        self.config.parent.mkdir(parents=True)
+        self.show(wallpaper)
+
+    def __enter__(self):
+        env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS")}
+        env |= {"HOME": str(self.tmp), "GDK_BACKEND": "x11", "GTK_A11Y": "none", "LIBGL_ALWAYS_SOFTWARE": "1",
+                "XDG_CURRENT_DESKTOP": "", "MURAL_BACKEND": "x11", "PYTHONDONTWRITEBYTECODE": "1"}
+        for var in ("CONFIG", "DATA", "STATE", "CACHE"):
+            env[f"XDG_{var}_HOME"] = str(self.tmp / var.lower())
+        self.log = open(self.tmp / "log", "w+")
+        self.daemon = subprocess.Popen(
+            ["xvfb-run", "-a", "-s", f"-screen 0 640x480x24 -wr -fbdir {self.tmp}", "dbus-run-session", "--",
+             sys.executable, "-m", "mural.daemon"],
+            cwd=DRIVE.parent.parent, env=env, stdout=self.log, stderr=self.log, start_new_session=True)
+        return self
+
+    def __exit__(self, *_):
+        os.killpg(self.daemon.pid, signal.SIGTERM)
+        self.daemon.wait(20)
+        self.log.close()
+
+    def show(self, wallpaper):
+        new = self.config.with_suffix(".new")
+        new.write_text(json.dumps({"wallpaper": f"file:{wallpaper}", "lock_screen": True}))
+        new.replace(self.config)
+
+    def pixel(self):
+        """(red, green, blue) in the middle of the screen, out of the file Xvfb keeps it in (XWD)."""
+        screen = self.tmp / "Xvfb_screen0"
+        data = screen.read_bytes() if screen.exists() else b""
+        if len(data) < 640 * 480 * 4:            # not up yet
+            return None
+        head = struct.unpack(">25I", data[:100])
+        size, height, line, colours = head[0], head[5], head[12], head[19]
+        at = size + 12 * colours + height // 2 * line + line // 2
+        blue, green, red = data[at:at + 3]
+        return red, green, blue
+
+    def errors(self):
+        status = self.tmp / "state/mural/status.json"
+        screens = json.loads(status.read_text())["screens"].values() if status.exists() else ()
+        return [s["error"] for s in screens if s["error"]]
+
+    def wait(self, what, seconds=20):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if got := what():
+                return got
+            time.sleep(0.1)
+        raise AssertionError((self.tmp / "log").read_text())
+
+
+def picture(path, rgb):
+    import gi
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf
+    pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 64, 48)
+    pb.fill(int.from_bytes(bytes((*rgb, 255)), "big"))
+    pb.savev(str(path), "png", [], [])
+    return path
+
+
+def first_pixel(path):
+    from gi.repository import GdkPixbuf
+    return tuple(GdkPixbuf.Pixbuf.new_from_file(str(path)).get_pixels()[:3])
+
+
 def test_the_running_wallpaper_reports_a_broken_video(tmp_path):
     """The error comes after the wallpaper is up, and has to reach the status the window reads."""
-    if lacking := [t for t in ("dbus-run-session", "xvfb-run") if not shutil.which(t)]:
-        assert not os.environ.get("CI"), f"CI must run this, but has no {lacking}"
-        pytest.skip(f"needs {lacking}")
     video = tmp_path / "broken.mp4"
     video.write_text("not a video")
-    env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS")}
-    env |= {"HOME": str(tmp_path), "GDK_BACKEND": "x11", "GTK_A11Y": "none", "LIBGL_ALWAYS_SOFTWARE": "1",
-            "XDG_CURRENT_DESKTOP": "", "MURAL_BACKEND": "x11", "PYTHONDONTWRITEBYTECODE": "1"}
-    for var in ("CONFIG", "DATA", "STATE", "CACHE"):
-        env[f"XDG_{var}_HOME"] = str(tmp_path / var.lower())
-    config = tmp_path / "config/mural/config.json"
-    config.parent.mkdir(parents=True)
-    config.write_text(json.dumps({"wallpaper": f"file:{video}"}))
-    status, seen = tmp_path / "state/mural/status.json", None
-    with open(tmp_path / "log", "w+") as log:
-        daemon = subprocess.Popen(["xvfb-run", "-a", "dbus-run-session", "--", sys.executable, "-m", "mural.daemon"],
-                                  cwd=DRIVE.parent.parent, env=env, stdout=log, stderr=log, start_new_session=True)
-        try:
-            end = time.monotonic() + 20
-            while not seen and time.monotonic() < end:
-                time.sleep(0.1)
-                if status.exists():
-                    seen = [s["error"] for s in json.loads(status.read_text())["screens"].values() if s["error"]]
-        finally:
-            os.killpg(daemon.pid, signal.SIGTERM)
-            daemon.wait(20)
-        log.seek(0)
-        assert seen and "\n" not in seen[0], log.read()
+    with Desktop(tmp_path, video) as desktop:
+        assert "\n" not in desktop.wait(desktop.errors)[0]
+
+
+@pytest.mark.parametrize("name", ["broken.mp4", "broken.png"])
+def test_the_normal_wallpaper_shows_when_ours_cannot(tmp_path, name):
+    red, white = (255, 0, 0), (255, 255, 255)
+    good, broken = picture(tmp_path / "red.png", red), tmp_path / name
+    broken.write_text("neither a video nor a picture")
+    with Desktop(tmp_path, good) as desktop:
+        for _ in range(2):                       # and the next one that works comes up again
+            desktop.wait(lambda: desktop.pixel() == red)
+            desktop.show(broken)
+            desktop.wait(desktop.errors)
+            time.sleep(1.5)                      # the lock screen's picture is taken after a moment
+            assert desktop.pixel() == white
+            lock = desktop.tmp / "cache/mural/lock.png"
+            assert not lock.exists() or first_pixel(lock) == red, "a black picture on the lock screen"
+            desktop.show(good)
+        desktop.wait(lambda: desktop.pixel() == red and not desktop.errors())
