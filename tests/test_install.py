@@ -269,3 +269,9 @@ def test_installer_asks_for_an_h264_decoder():
     lists = {name: text.split(f"\n    {name})\n", 1)[1].split(";;", 1)[0] for name in ("fedora", "suse")}
     assert "gstreamer1-plugin-openh264" in lists["fedora"]
     assert "gstreamer-plugins-bad " in lists["suse"]
+
+
+def test_installer_asks_for_the_picture_loaders_on_opensuse():
+    """Its gdk-pixbuf installs without them and then can't even save a PNG. The other distros' brings them along."""
+    suse = (REPO / "install.sh").read_text().split("\n    suse)\n", 1)[1].split(";;", 1)[0]
+    assert "glycin-loaders" in [word for line in suse.splitlines() if "#" not in line for word in line.split()]
