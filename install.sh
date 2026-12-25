@@ -144,6 +144,11 @@ install_deps() {
         # shellcheck disable=SC2086
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $p ;;
     suse)
+        # Leap 15 can't run Mural, and zypper would only complain about a package it doesn't know
+        if [[ ${VERSION_ID:-} == 15.* ]]; then
+            die "Mural needs libadwaita 1.5 and Python 3.11, and ${PRETTY_NAME:-this system} comes with older ones.
+  It works on openSUSE Tumbleweed and from Leap 16.0 on. Nothing was installed."
+        fi
         # plugins-bad has the H.264 decoder, the libav plugin comes without one here.
         # glycin-loaders reads and writes the PNG thumbnails, and openSUSE's gdk-pixbuf doesn't ask for it.
         # python3-base is /usr/bin/python3, which Leap 16.0 has in a package of its own

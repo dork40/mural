@@ -231,11 +231,12 @@ def test_too_old_a_release_is_told_before_anything_is_installed(tmp_path):
 LAYER_SHELL = {"libgtk4-layer-shell0", "typelib-1_0-Gtk4LayerShell-1_0"}
 
 
-def zypper_install(tmp_path, missing=(), broken=""):
+def zypper_install(tmp_path, missing=(), broken="", version="16.0"):
     """Runs install.sh against a pretend zypper without the `missing` packages. Like the real one it gives 104
     for a package it can't find, and then installs nothing. Gives what was installed."""
     m = Machine(tmp_path)
-    (m.root / "etc/os-release").write_text('ID="opensuse-leap"\nID_LIKE="suse opensuse"\nPRETTY_NAME="Test Leap"\n')
+    (m.root / "etc/os-release").write_text(
+        f'ID="opensuse-leap"\nID_LIKE="suse opensuse"\nVERSION_ID="{version}"\nPRETTY_NAME="Test Leap"\n')
     wanted = tmp_path / "wanted"
     lacks = "".join(f'case " $* " in *" {name} "*) exit 104 ;; esac\n' for name in missing)
     m.tool("zypper", f'case " $* " in *" search "*) {broken or ":"} ;; esac\n{lacks}'
@@ -245,12 +246,20 @@ def zypper_install(tmp_path, missing=(), broken=""):
 
 
 @not_root
-@pytest.mark.parametrize("missing", [LAYER_SHELL, set()], ids=["leap", "tumbleweed"])
-def test_zypper_is_only_asked_for_what_the_release_has(tmp_path, missing):
-    r, wanted = zypper_install(tmp_path, missing)
+@pytest.mark.parametrize("missing, version", [(LAYER_SHELL, "16.0"), (set(), "20261224")], ids=["leap", "tumbleweed"])
+def test_zypper_is_only_asked_for_what_the_release_has(tmp_path, missing, version):
+    r, wanted = zypper_install(tmp_path, missing, version=version)
     assert r.returncode == 0, r.stdout + r.stderr
     assert wanted & LAYER_SHELL == LAYER_SHELL - missing
     assert {"python3-base", "typelib-1_0-Gtk-4_0", "gstreamer-plugins-rs", "gstreamer-plugins-bad", "glycin-loaders"} <= wanted
+
+
+@not_root
+def test_leap_15_is_told_before_anything_is_installed(tmp_path):
+    r, wanted = zypper_install(tmp_path, version="15.6")
+    assert r.returncode != 0 and not wanted, r.stdout + r.stderr
+    assert "Test Leap comes with older ones" in r.stderr and "from Leap 16.0 on" in r.stderr
+    assert not (tmp_path / "home/.local/share/mural/app").exists()
 
 
 @not_root
