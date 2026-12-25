@@ -1,6 +1,7 @@
 """install.sh into a throwaway home, and the package lists that go with it."""
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 
 
-def install(tmp_path, missing):
+def install(tmp_path, missing="nothing_at_all", **extra):
     """Runs install.sh --no-deps from this checkout as if the Python module `missing` was not installed."""
     home, tools, block = tmp_path / "home", tmp_path / "tools", tmp_path / "block"
     for d in (home, tools, block):
@@ -20,7 +21,7 @@ def install(tmp_path, missing):
     (block / f"{missing}.py").write_text(f"raise ImportError('no module {missing}')\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "MURAL_", "DBUS_"))}
     env |= {"HOME": str(home), "PATH": f"{tools}:{env['PATH']}", "PYTHONPATH": str(block),
-            "PYTHONDONTWRITEBYTECODE": "1"}
+            "PYTHONDONTWRITEBYTECODE": "1", "GST_REGISTRY": str(tmp_path.parent / "gst-registry")} | extra
     r = subprocess.run(["bash", str(REPO / "install.sh"), "--no-deps"], env=env, capture_output=True,
                        text=True, timeout=60)
     return r, home, env
@@ -53,3 +54,167 @@ def test_srcinfo_matches_pkgbuild():
                            capture_output=True, text=True).stdout.splitlines()
     info = [line.strip() for line in (aur / ".SRCINFO").read_text().splitlines()]
     assert sorted(built) == sorted(line for line in info if line.split(" = ")[0] in fields)
+
+
+# -- the two login-screen files outside the home folder ------------------------------------------
+class Machine:
+    """A copy of the checkout whose install.sh and helper see <tmp>/root instead of the real /usr, /etc
+    and /var. sudo just runs the command, and the package managers know the files listed in `owned`."""
+
+    def __init__(self, tmp_path):
+        self.root, self.home, self.src = tmp_path / "root", tmp_path / "home", tmp_path / "src"
+        self.owned, self.tools = tmp_path / "owned", tmp_path / "tools"
+        self.lib = self.root / "usr/lib/mural"
+        self.conf = self.root / "etc/sddm.conf.d"
+        for d in (self.home, self.src, self.tools, self.conf, self.root / "usr/share/sddm/themes"):
+            d.mkdir(parents=True)
+        self.owned.write_text("")
+        for name in ("mural", "data", "gnome-extension"):
+            shutil.copytree(REPO / name, self.src / name, ignore=shutil.ignore_patterns("__pycache__"))
+        for name in ("install.sh", "data/mural-login-helper", "data/sddm-xsetup"):
+            text = (REPO / name).read_text()
+            for path in ("/usr/lib/mural", "/usr/share/sddm", "/etc/sddm", "/etc/mural", "/var/lib/mural"):
+                text = text.replace(path, f"{self.root}{path}")
+            (self.src / name).write_text(text)
+        self.tool("sudo", 'exec "$@"')
+        self.tool("gnome-extensions", "exit 0")
+        self.tool("systemctl", "exit 0")
+        self.tool("pacman", f'[ "$1" = -Qo ] && grep -qxF "$2" "{self.owned}"')
+        for name in ("rpm", "dpkg"):
+            self.tool(name, "exit 1")
+
+    def tool(self, name, body):
+        (self.tools / name).write_text(f"#!/bin/sh\n{body}\n")
+        (self.tools / name).chmod(0o755)
+
+    def run(self, *args):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "MURAL_", "DBUS_"))}
+        env |= {"HOME": str(self.home), "PATH": f"{self.tools}:{env['PATH']}", "PYTHONDONTWRITEBYTECODE": "1",
+                "GST_REGISTRY": str(self.home.parent.parent / "gst-registry")}
+        return subprocess.run(["bash", str(self.src / "install.sh"), *args], env=env, capture_output=True,
+                              text=True, timeout=60)
+
+    def files(self):
+        return sorted(p.name for p in self.lib.iterdir()) if self.lib.exists() else None
+
+    def use_on_login_screen(self):
+        theme = self.home / "theme"
+        theme.mkdir()
+        for name in ("Main.qml", "metadata.desktop", "theme.conf"):
+            (theme / name).write_text("x")
+        subprocess.run(["sh", str(self.lib / "mural-login-helper"), "apply", str(theme), "auto"], check=True,
+                       capture_output=True)
+        assert str(self.lib) in (self.conf / "zz-mural-display.conf").read_text()
+
+    def sddm_config(self):
+        return "".join(p.read_text() for p in sorted(self.conf.iterdir()))
+
+
+HELPERS = ["mural-login-helper", "sddm-xsetup"]
+not_root = pytest.mark.skipif(os.geteuid() == 0, reason="install.sh refuses to run as root")
+
+
+@pytest.fixture
+def machine(tmp_path):
+    m = Machine(tmp_path)
+    r = m.run("--no-deps")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert m.files() == HELPERS and all((m.lib / f).stat().st_mode & 0o7777 == 0o755 for f in HELPERS)
+    return m
+
+
+@not_root
+def test_uninstall_takes_the_login_files_away_and_keeps_yours(machine):
+    config, video = machine.home / ".config/mural/config.json", machine.home / ".local/share/mural/library/clip.mp4"
+    for f in (config, video):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("mine")
+    r = machine.run("--uninstall")
+    assert r.returncode == 0 and machine.files() is None, r.stdout + r.stderr
+    assert config.exists() and video.exists()
+    assert machine.run("--uninstall").returncode == 0          # a second time is fine too
+
+
+@not_root
+def test_uninstall_leaves_other_files_in_the_folder(machine):
+    (machine.lib / "something-else").write_text("x")
+    assert machine.run("--uninstall").returncode == 0
+    assert machine.files() == ["something-else"]
+
+
+@not_root
+def test_a_package_keeps_its_login_files(machine):
+    machine.owned.write_text("".join(f"{machine.lib / f}\n" for f in HELPERS))
+    machine.use_on_login_screen()
+    before = machine.sddm_config()
+    for f in HELPERS:
+        (machine.lib / f).write_text("from the package")
+    r = machine.run("--no-deps")
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = machine.run("--uninstall")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert [(machine.lib / f).read_text() for f in HELPERS] == ["from the package"] * 2
+    assert machine.sddm_config() == before
+
+
+@not_root
+def test_uninstall_puts_the_old_login_screen_back(machine):
+    (machine.conf / "theme.conf").write_text("[Theme]\nCurrent=breeze\n")
+    machine.use_on_login_screen()
+    r = machine.run("--uninstall")
+    assert r.returncode == 0 and machine.files() is None, r.stdout + r.stderr
+    assert machine.sddm_config() == "[Theme]\nCurrent=breeze\n"
+
+
+@not_root
+def test_uninstall_keeps_files_the_login_screen_still_needs(machine):
+    own = machine.conf / "my-own.conf"
+    own.write_text(f"[X11]\nDisplayCommand={machine.lib}/sddm-xsetup\n")
+    r = machine.run("--uninstall")
+    assert r.returncode != 0 and str(own) in r.stdout and machine.files() == HELPERS, r.stdout + r.stderr
+    own.write_text(f"[X11]\n#DisplayCommand={machine.lib}/sddm-xsetup\n")
+    assert machine.run("--uninstall").returncode == 0 and machine.files() is None
+
+
+@not_root
+def test_uninstall_without_root_says_what_is_left(machine):
+    machine.use_on_login_screen()
+    before = machine.sddm_config()
+    machine.tool("sudo", "exit 1")
+    r = machine.run("--uninstall")
+    assert r.returncode != 0 and str(machine.lib) in r.stderr, r.stdout + r.stderr
+    assert machine.files() == HELPERS and machine.sddm_config() == before
+
+
+# -- H.264, which some distros leave out ----------------------------------------------------------
+def h264_decoders():
+    gi = pytest.importorskip("gi")
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gst
+    Gst.init(None)
+    kinds = Gst.ElementFactory.list_get_elements(Gst.ELEMENT_FACTORY_TYPE_DECODER, Gst.Rank.NONE)
+    return [f.get_name() for f in Gst.ElementFactory.list_filter(
+        kinds, Gst.Caps.from_string("video/x-h264"), Gst.PadDirection.SINK, False)]
+
+
+@not_root
+def test_says_when_mp4_videos_cannot_play(tmp_path):
+    off = ",".join(f"{name}:NONE" for name in h264_decoders())
+    r, _home, _env = install(tmp_path, GST_PLUGIN_FEATURE_RANK=off)
+    assert r.returncode == 0 and "no working H.264 decoder" in r.stdout, r.stdout + r.stderr
+    assert "Mural is installed" in r.stdout
+
+
+@not_root
+@pytest.mark.skipif("avdec_h264" not in h264_decoders(), reason="GStreamer's libav plugin is not installed")
+def test_quiet_when_mp4_videos_play(tmp_path):
+    r, _home, _env = install(tmp_path)
+    assert r.returncode == 0 and "H.264" not in r.stdout, r.stdout + r.stderr
+
+
+def test_installer_asks_for_an_h264_decoder():
+    """Where the libav plugin can't decode H.264, the package that can is on the list."""
+    text = (REPO / "install.sh").read_text()
+    lists = {name: text.split(f"\n    {name})\n", 1)[1].split(";;", 1)[0] for name in ("fedora", "suse")}
+    assert "gstreamer1-plugin-openh264" in lists["fedora"]
+    assert "gstreamer-plugins-bad " in lists["suse"]
