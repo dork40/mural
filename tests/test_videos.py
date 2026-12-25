@@ -15,27 +15,41 @@ import pytest
 DRIVE = Path(__file__).with_name("video_drive.py")
 
 
+PICTURE = "videotestsrc num-buffers=20 ! video/x-raw,width=320,height=180,framerate=20/1 ! "
+SOUND = "audiotestsrc num-buffers=43 ! audioconvert ! "
+
+
 @pytest.fixture(scope="module")
-def clip(tmp_path_factory):
-    """One second of colour bars, with sound."""
+def make_clip(tmp_path_factory):
+    """One second of colour bars, sound or both."""
     if lacking := [t for t in ("gst-launch-1.0", "xvfb-run") if not shutil.which(t)]:
         assert not os.environ.get("CI"), f"CI must run this, but has no {lacking}"
         pytest.skip(f"needs {lacking}")
-    path = tmp_path_factory.mktemp("clip") / "sound.webm"
-    subprocess.run(["gst-launch-1.0", "-q", *(
-        "videotestsrc num-buffers=20 ! video/x-raw,width=320,height=180,framerate=20/1 ! vp8enc deadline=1 "
-        f"! webmmux name=m ! filesink location={path} audiotestsrc num-buffers=43 ! audioconvert ! vorbisenc ! m.").split()],
-        check=True, timeout=60)
-    return path
+    folder = tmp_path_factory.mktemp("clip")
+
+    def make(name, *tracks):
+        path = folder / name
+        mux = "mp4mux" if path.suffix == ".mp4" else "webmmux"
+        subprocess.run(["gst-launch-1.0", "-q", *f"{mux} name=m ! filesink location={path}".split(),
+                        *" ".join(f"{track} ! m." for track in tracks).split()], check=True, timeout=60)
+        return path
+    return make
 
 
 @pytest.fixture(scope="module")
-def silent_clip(clip):
-    path = clip.with_name("silent.webm")
-    subprocess.run(["gst-launch-1.0", "-q", *(
-        "videotestsrc num-buffers=20 ! video/x-raw,width=320,height=180,framerate=20/1 ! vp8enc deadline=1 "
-        f"! webmmux ! filesink location={path}").split()], check=True, timeout=60)
-    return path
+def clip(make_clip):
+    return make_clip("sound.webm", PICTURE + "vp8enc deadline=1", SOUND + "vorbisenc")
+
+
+@pytest.fixture(scope="module")
+def silent_clip(make_clip):
+    return make_clip("silent.webm", PICTURE + "vp8enc deadline=1")
+
+
+@pytest.fixture(scope="module")
+def mp4_clip(make_clip):
+    """The sound ends before the picture. GStreamer's own error doesn't come then when nothing can decode it."""
+    return make_clip("sound.mp4", PICTURE + "avenc_mpeg4", SOUND.replace("43", "20") + "avenc_aac ! aacparse")
 
 
 def drive(clip, player, *more):
@@ -46,7 +60,7 @@ def drive(clip, player, *more):
         env["GTK_MEDIA"] = "none"
     r = subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 640x480x24", sys.executable, str(DRIVE), player,
                         str(clip), *more], env=env, capture_output=True, text=True, timeout=120)
-    if f"no {player} here" in r.stdout and not (os.environ.get("CI") and player == "gtk"):
+    if f"no {player} here" in r.stdout and player != os.environ.get("MUST_PLAY"):
         pytest.skip(f"this system has no {player} player")
     out = r.stdout + r.stderr                    # xvfb-run mixes the two
     ours = "\n".join(line for line in out.splitlines() if "GST_ELEMENT_FACTORY" not in line)
@@ -66,9 +80,15 @@ def test_says_so_when_nothing_can_play_videos(clip):
 
 
 @pytest.mark.parametrize("player", ["sink", "gtk"])
-def test_says_so_when_nothing_can_decode_a_video(clip, silent_clip, player):
-    for video in (silent_clip, clip):
+def test_says_so_when_nothing_can_decode_a_video(clip, silent_clip, mp4_clip, player):
+    for video in (silent_clip, clip, mp4_clip):
         drive(video, player, "undecodable")
+
+
+@pytest.mark.parametrize("player", ["sink", "gtk"])
+def test_says_so_when_there_is_only_sound(make_clip, player):
+    for sound in (make_clip("only.mp4", SOUND + "avenc_aac ! aacparse"), make_clip("only.webm", SOUND + "vorbisenc")):
+        drive(sound, player, "only-sound")
 
 
 def test_error_text_is_one_sentence():
