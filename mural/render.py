@@ -237,6 +237,28 @@ def missing_codec(msg):
     return (s.get_string("name") or "").removesuffix(" decoder")
 
 
+def lacking_codec(path, seconds=2):
+    """The codec of a file nothing here can decode, None when that isn't the trouble. For GTK's own player,
+    which doesn't pass the name on: from GStreamer 1.26 on it only says that a plug-in is missing."""
+    play = Gst.ElementFactory.make("playbin3", None) or Gst.ElementFactory.make("playbin", None)
+    if play is None:
+        return None
+    play.set_property("uri", Gst.filename_to_uri(os.path.abspath(path)))
+    play.set_property("flags", PLAY_FLAG_VIDEO)
+    for kind in ("video", "audio"):
+        play.set_property(f"{kind}-sink", Gst.ElementFactory.make("fakesink", None))
+    codec, bus, end = None, play.get_bus(), time.monotonic() + seconds
+    play.set_state(Gst.State.PAUSED)
+    while codec is None and (left := end - time.monotonic()) > 0:
+        msg = bus.timed_pop_filtered(int(left * Gst.SECOND), Gst.MessageType.ELEMENT | Gst.MessageType.ERROR
+                                     | Gst.MessageType.ASYNC_DONE)
+        if msg is None or msg.type != Gst.MessageType.ELEMENT:
+            break
+        codec = missing_codec(msg)
+    play.set_state(Gst.State.NULL)
+    return codec
+
+
 def video_error(message, details=""):
     """One sentence for the window out of what GStreamer says, which can be a page long."""
     lacking = re.search(r"Missing decoder: (.+?) \((?:video|image)/", f"{message}\n{details}")
@@ -371,17 +393,23 @@ class MediaView(Gtk.Picture):
 
     def _on_error(self, media, _param):
         if media.get_error() is not None:
-            self.error = video_error(media.get_error().message)
+            codec = lacking_codec(self.path)
+            self.error = video_error(media.get_error().message) if codec is None else no_decoder(codec)
             log.error("video %s: %s", self.path, media.get_error().message)
             self.on_error()
 
     def _on_prepared(self, media, _param):
-        """With sound in the file, GTK plays just that when it can't decode the picture, and reports no error."""
-        if media.is_prepared() and not media.has_video() and self.error is None:
-            self.error = no_decoder()
-            log.error("video %s: no decoder for the picture", self.path)
-            media.pause()
-            self.on_error()
+        """With sound in the file, GTK plays just that when it can't decode the picture, and reports no error.
+        The size is known by now if there is a picture; has_video() alone says yes from GStreamer 1.26 on."""
+        if not media.is_prepared() or media.get_intrinsic_width() or self.error is not None:
+            return
+        codec = lacking_codec(self.path)
+        if codec is None and media.has_video():
+            return
+        self.error = no_decoder(codec or "")
+        log.error("video %s: no decoder for the picture", self.path)
+        media.pause()
+        self.on_error()
 
     def pause(self):
         self.paused = True

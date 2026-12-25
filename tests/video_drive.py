@@ -59,7 +59,7 @@ if undecodable:
         spin(0.05)
     spin(0.5)
     assert len(told) == 1 and told[0].startswith("Nothing installed here can decode this video"), told
-    assert "VP8" in told[0] or player == "gtk" and "sound" in clip, told
+    assert "(VP8)" in told[0], told
     view.resume()
     view.stop()
     print("video ok, told")
