@@ -73,7 +73,7 @@ class Machine:
             shutil.copytree(REPO / name, self.src / name, ignore=shutil.ignore_patterns("__pycache__"))
         for name in ("install.sh", "data/mural-login-helper", "data/sddm-xsetup"):
             text = (REPO / name).read_text()
-            for path in ("/usr/lib/mural", "/usr/share/sddm", "/etc/sddm", "/etc/mural", "/var/lib/mural"):
+            for path in ("/usr/lib/mural", "/usr/share/sddm", "/etc/sddm", "/etc/mural", "/var/lib/mural", "/etc/os-release"):
                 text = text.replace(path, f"{self.root}{path}")
             (self.src / name).write_text(text)
         self.tool("sudo", 'exec "$@"')
@@ -184,6 +184,57 @@ def test_uninstall_without_root_says_what_is_left(machine):
     r = machine.run("--uninstall")
     assert r.returncode != 0 and str(machine.lib) in r.stderr, r.stdout + r.stderr
     assert machine.files() == HELPERS and machine.sddm_config() == before
+
+
+# -- Debian and Ubuntu, where the packages depend on the release ----------------------------------
+OLD = {"gir1.2-gtk-4.0": "4.6.9+ds-0ubuntu0.22.04.2", "gir1.2-adw-1": "1.1.7-0ubuntu0.22.04.1"}
+NOBLE = {"gir1.2-gtk-4.0": "4.14.5+ds-0ubuntu0.10", "gir1.2-adw-1": "1.5.0-1ubuntu2",
+         "gstreamer1.0-plugins-bad": "1.24.2-1ubuntu4", "libgtk-4-media-gstreamer": "4.14.5+ds-0ubuntu0.10"}
+NEWER = NOBLE | {"gstreamer1.0-gtk4": "0.13.5-1", "libgtk4-layer-shell0": "1.0.4-2",
+                 "gir1.2-gtk4layershell-1.0": "1.0.4-2"}
+
+
+def apt_install(tmp_path, release):
+    """Runs install.sh against a pretend apt that has the packages of one release. Gives what it asked for."""
+    m = Machine(tmp_path)
+    (m.root / "etc/os-release").write_text('ID=ubuntu\nID_LIKE=debian\nPRETTY_NAME="Test Ubuntu"\n')
+    wanted = tmp_path / "wanted"
+    policy = "".join(f"{name}) echo '{name}:'; echo '  Candidate: {version}' ;;\n" for name, version in release.items())
+    m.tool("apt-cache", f'case "$2" in\n{policy}esac')
+    m.tool("apt-get", f'[ "$1" != install ] || echo "$@" > "{wanted}"')
+    m.tool("sudo", 'case "$1" in *=*) export "$1"; shift ;; esac; exec "$@"')
+    m.tool("dpkg", '[ "$1" = --compare-versions ] && [ "$(printf "%s\\n" "$2" "$4" | sort -V | head -1)" = "$4" ]')
+    r = m.run()
+    return r, wanted.read_text().split() if wanted.exists() else []
+
+
+@not_root
+@pytest.mark.parametrize("release", [NOBLE, NEWER], ids=["noble", "newer"])
+def test_apt_is_only_asked_for_what_the_release_has(tmp_path, release):
+    r, wanted = apt_install(tmp_path, release)
+    assert r.returncode == 0, r.stdout + r.stderr
+    varies = set(NEWER) & set(wanted)
+    assert varies <= set(release) and "gstreamer1.0-libav" in wanted
+    assert ("gstreamer1.0-gtk4" in wanted) != ("libgtk-4-media-gstreamer" in wanted), "one way to show videos"
+    assert ("gstreamer1.0-gtk4" in wanted) == ("gstreamer1.0-gtk4" in release)
+
+
+@not_root
+def test_too_old_a_release_is_told_before_anything_is_installed(tmp_path):
+    r, wanted = apt_install(tmp_path, OLD)
+    assert r.returncode != 0 and not wanted, r.stdout + r.stderr
+    assert "needs GTK 4.12" in r.stderr and "Test Ubuntu has GTK 4.6.9 and libadwaita 1.1.7." in r.stderr
+    assert not (tmp_path / "home/.local/share/mural/app").exists()
+
+
+@not_root
+def test_says_when_no_video_can_play(tmp_path):
+    empty = tmp_path / "no-plugins"
+    empty.mkdir()
+    r, _home, _env = install(tmp_path, GTK_MEDIA="none", GST_REGISTRY=str(tmp_path / "registry"),
+                             GST_PLUGIN_SYSTEM_PATH_1_0=str(empty), GST_PLUGIN_PATH_1_0=str(empty))
+    assert r.returncode == 0 and "Mural is installed" in r.stdout, r.stdout + r.stderr
+    assert "Video wallpapers won't play" in r.stdout and "H.264" not in r.stdout
 
 
 # -- H.264, which some distros leave out ----------------------------------------------------------

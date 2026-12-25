@@ -78,3 +78,13 @@ def test_stage_words():
     playing["screens"]["A"].update(paused=True, reason="game")
     assert gui.stage_text(playing, True) == ("Aurora", "Paused while you're in a game.")
     assert gui.stage_text({"error": "no display"}, True)[0] == "Can't run here"
+
+
+def test_stage_says_why_a_video_is_not_there(tmp_path):
+    gui = pytest.importorskip("mural.gui")
+    clip = tmp_path / "beach.mp4"
+    clip.write_bytes(b"")
+    screen = {"wallpaper": f"file:{clip}", "paused": False, "reason": None, "error": "Videos can't play here."}
+    assert gui.stage_text({"screens": {"A": screen}}, True) == ("Beach", "Videos can't play here.")
+    screen["error"] = None
+    assert gui.stage_text({"screens": {"A": screen}}, True) == ("Beach", "On your desktop now.")

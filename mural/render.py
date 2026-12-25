@@ -217,6 +217,22 @@ def _link(GL, vsrc, fsrc):
     return prog
 
 
+NO_VIDEO_PLAYER = "Videos can't play here, GStreamer's GTK 4 video sink is missing (gst-plugin-gtk4 or gstreamer1.0-gtk4)"
+
+
+def video_player():
+    """What plays videos here: "sink" is GStreamer's GTK 4 sink, "gtk" is GTK's own video support, which
+    is all Ubuntu 24.04 has. None when both are missing."""
+    init_gst(Gst)
+    if Gst.ElementFactory.find("gtk4paintablesink"):
+        return "sink"
+    return None if Gtk.MediaFile.new().__gtype__.name == "GtkNoMediaFile" else "gtk"
+
+
+def video_view(path):
+    return MediaView(path) if video_player() == "gtk" else VideoView(path)
+
+
 class VideoView(Gtk.Picture):
     """A silent, seamlessly looping video, scaled to cover the screen."""
 
@@ -230,7 +246,7 @@ class VideoView(Gtk.Picture):
         self.pipeline = Gst.ElementFactory.make("playbin3", None) or Gst.ElementFactory.make("playbin", None)
         sink = Gst.ElementFactory.make("gtk4paintablesink", None)
         if self.pipeline is None or sink is None:
-            self.error = "GStreamer's GTK 4 video sink (gst-plugin-gtk4) is not installed"
+            self.error = NO_VIDEO_PLAYER
             log.error(self.error)
             self.pipeline = None
             return
@@ -297,6 +313,51 @@ class VideoView(Gtk.Picture):
             bus.disconnect(self._bus_id)
             bus.remove_signal_watch()
             self.pipeline = None
+
+
+class MediaView(Gtk.Picture):
+    """The same through GTK's own video support. It starts over at the end instead of looping without a
+    gap, so one frame can stay up a little longer there."""
+
+    def __init__(self, path):
+        super().__init__(content_fit=Gtk.ContentFit.COVER, can_shrink=True, hexpand=True, vexpand=True)
+        init_gst(Gst)
+        # GTK always sets up sound too. With no real output to choose from, GStreamer throws it away.
+        for sink in Gst.ElementFactory.list_get_elements(
+                Gst.ELEMENT_FACTORY_TYPE_SINK | Gst.ELEMENT_FACTORY_TYPE_MEDIA_AUDIO, Gst.Rank.MARGINAL):
+            sink.set_rank(Gst.Rank.NONE)
+        self.path = str(path)
+        self.error = None
+        self.paused = False
+        self.media = Gtk.MediaFile.new_for_filename(os.path.abspath(self.path))
+        self.media.set_loop(True)
+        self.media.set_muted(True)
+        self.media.set_volume(0.0)
+        self._error_id = self.media.connect("notify::error", self._on_error)
+        self.set_paintable(self.media)
+        self.media.play()
+
+    def _on_error(self, media, _param):
+        if media.get_error() is not None:
+            self.error = media.get_error().message
+            log.error("video %s: %s", self.path, self.error)
+
+    def pause(self):
+        self.paused = True
+        if self.media is not None:
+            self.media.pause()
+
+    def resume(self):
+        self.paused = False
+        if self.media is not None and self.error is None:
+            self.media.play()
+
+    def stop(self):
+        if self.media is not None:
+            self.media.disconnect(self._error_id)
+            self.set_paintable(None)
+            self.media.clear()
+            self.media = None
 
 
 class ImageView(Gtk.Picture):

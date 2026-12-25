@@ -38,7 +38,7 @@ def main():
 
     from . import config, library, palette
     from .pause import PauseManager
-    from .render import ImageView, ShaderView, VideoView
+    from .render import ImageView, ShaderView, video_view
     from .surface import WallpaperWindow, gnome_extension_enabled, pick_backend
 
     log = logging.getLogger("mural.daemon")
@@ -209,7 +209,7 @@ def main():
                     src = "void main(){ fragColor = vec4(uBackground, 1.0); }"
                 return ShaderView(src, self.palette, self.cfg["fps"])
             if wp.kind == "video":
-                return VideoView(wp.path)
+                return video_view(wp.path)
             return ImageView(wp.path)
 
         def apply_wallpapers(self):
