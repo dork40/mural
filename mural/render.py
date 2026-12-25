@@ -404,13 +404,19 @@ class MediaView(Gtk.Picture):
         self.on_error = lambda: None        # called when it breaks later on
         self.paused = False
         self.media = Gtk.MediaFile.new_for_filename(os.path.abspath(self.path))
-        self.media.set_loop(True)
         self.media.set_muted(True)
         self.media.set_volume(0.0)
         self._signals = [self.media.connect("notify::error", self._on_error),
-                         self.media.connect("notify::prepared", self._on_prepared)]
+                         self.media.connect("notify::prepared", self._on_prepared),
+                         self.media.connect("notify::ended", self._on_ended)]
         self.set_paintable(self.media)
         self.media.play()
+
+    def _on_ended(self, media, _param):
+        """GTK's own loop setting can't be used: with GStreamer 1.28 it hands that to GStreamer, which only takes it
+        before the file is opened, so the video stands still at the end. Set earlier, very short videos crash it."""
+        if media.get_ended() and not self.paused and self.error is None:
+            media.play()
 
     def _on_error(self, media, _param):
         if media.get_error() is not None:
