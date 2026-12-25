@@ -13,7 +13,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-4.0 python3-pytest \
             gir1.2-adw-1 libgtk-4-bin dbus-daemon gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
-            glslang-tools qt6-shader-baker gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            glslang-tools qt6-shader-baker gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav \
             xvfb xauth libegl1 libgl1-mesa-dri
       - name: Run tests
         run: python3 -m pytest -q

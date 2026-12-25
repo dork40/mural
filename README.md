@@ -35,8 +35,13 @@ Like to read a script first? [install.sh](install.sh) is commented at the top.
 
 It installs the libraries Mural needs from your distro's own repos, puts Mural in `~/.local`,
 adds a small helper to `/usr/lib/mural` for the login screen, and starts Mural with your
-desktop. `install.sh --uninstall` removes it again (your wallpapers and settings are kept).
-Then open **Mural** from your app menu.
+desktop. Then open **Mural** from your app menu.
+
+To remove it again (your wallpapers and settings are kept, and SDDM gets its old login screen back):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dork40/mural/main/install.sh | bash -s -- --uninstall
+```
 
 **On Arch, prefer pacman?** Mural is also in the signed [dork40 pacman repo](https://github.com/dork40/arch-repo),
 so updates come with `sudo pacman -Syu`:
@@ -44,6 +49,10 @@ so updates come with `sudo pacman -Syu`:
 ```sh
 curl -sL dork40.github.io/mural | bash
 ```
+
+If you used the first command before, remove that copy first, with the command above. Otherwise pacman
+stops with "exists in filesystem", because two files in `/usr/lib/mural` are already there. If you had
+Mural on your login screen, switch it on again in the app afterwards.
 
 ## Using it
 

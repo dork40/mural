@@ -3,8 +3,9 @@
 #
 # Installs what Mural needs from your distro's own repos (Arch, Fedora, Debian/Ubuntu, openSUSE),
 # puts Mural in ~/.local, starts it with your desktop, and on GNOME adds the Mural extension.
-# Nothing outside your home folder is touched apart from the distro packages.
-#   --uninstall   remove Mural (keeps your config and wallpapers)
+# Outside your home folder it only adds the distro packages and two small files for the login screen
+# in /usr/lib/mural.
+#   --uninstall   remove Mural and those two files (keeps your config and wallpapers, and the packages)
 #   --no-deps     skip the package install
 set -euo pipefail
 
@@ -15,6 +16,11 @@ BIN=$HOME/.local/bin
 AUTOSTART=${XDG_CONFIG_HOME:-$HOME/.config}/autostart/mural.desktop
 EXT_UUID=mural@dork40.github.io
 EXT_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$EXT_UUID
+HELPER=/usr/lib/mural/mural-login-helper
+XSETUP=/usr/lib/mural/sddm-xsetup
+SDDM_CONF=/etc/sddm.conf
+SDDM_CONF_D=/etc/sddm.conf.d
+SDDM_THEME=/usr/share/sddm/themes/mural
 
 b=$'\e[1m' d=$'\e[2m' r=$'\e[0m'
 say() { printf '%s==>%s %s\n' "$b" "$r" "$*"; }
@@ -23,12 +29,58 @@ die() { printf '%serror:%s %s\n' "$b" "$r" "$*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] && die "run this as your normal user (it asks for sudo when it needs it)"
 
+# true when one of the login-screen files is there and came with a distro package (the Arch one, say)
+helpers_packaged() {
+    local f
+    for f in "$HELPER" "$XSETUP"; do
+        [[ -e $f ]] || continue
+        if { pacman -Qo "$f" || rpm -qf "$f" || dpkg -S "$f"; } >/dev/null 2>&1; then return 0; fi
+    done
+    return 1
+}
+
+# Takes the two login-screen files away again. If SDDM still uses Mural, your old login screen is put
+# back first, so SDDM never points at a file that is gone. When that fails, both files stay.
+remove_helpers() {
+    [[ -e $HELPER || -e $XSETUP ]] || return 0
+    if helpers_packaged; then
+        note "$HELPER belongs to a package of your distro, so it stays"
+        return 0
+    fi
+    if ! { command -v pacman || command -v rpm || command -v dpkg; } >/dev/null; then
+        note "can't tell whether $HELPER and $XSETUP belong to a package, so they stay"
+        return 1
+    fi
+    if [[ -e $SDDM_CONF_D/zz-mural-theme.conf || -e $SDDM_CONF_D/zz-mural-display.conf ]]; then
+        say "Putting your old login screen back"
+        if ! sudo "$HELPER" restore >/dev/null; then
+            note "that didn't work, so $HELPER and $XSETUP stay"
+            return 1
+        fi
+    fi
+    local used
+    used=$(grep -lsE '^[^#]*/usr/lib/mural/' "$SDDM_CONF" "$SDDM_CONF_D"/* || true)
+    if [[ -n $used ]]; then
+        note "$HELPER and $XSETUP stay, because this still uses them: ${used//$'\n'/, }"
+        return 1
+    fi
+    if ! sudo rm -f "$HELPER" "$XSETUP"; then
+        note "couldn't remove $HELPER and $XSETUP"
+        return 1
+    fi
+    sudo rmdir "${HELPER%/*}" 2>/dev/null || true         # only goes when nothing else is in it
+    if [[ -d $SDDM_THEME ]]; then
+        note "the login screen's copy of your wallpaper is still in $SDDM_THEME, delete it if you like"
+    fi
+}
+
 if [[ ${1:-} == --uninstall ]]; then
     "$BIN/mural" stop >/dev/null 2>&1 || true
     systemctl --user disable --now mural.service >/dev/null 2>&1 || true
     rm -rf "$APP" "$BIN/mural" "$AUTOSTART" "$EXT_DIR" "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/mural.service" \
         "${XDG_DATA_HOME:-$HOME/.local/share}/applications/io.github.dork40.Mural.desktop" \
         "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/io.github.dork40.Mural.svg"
+    remove_helpers || die "Mural is gone from your home folder, but its login-screen files are still in ${HELPER%/*} (see above)"
     say "Mural removed. Your settings are still in ~/.config/mural and ~/.local/share/mural."
     exit 0
 fi
@@ -60,6 +112,8 @@ install_deps() {
         else
             # shellcheck disable=SC2086
             sudo dnf install -y $p
+            # Fedora's libav plugin can't decode H.264, this one can; not every Fedora relative has it
+            sudo dnf install -y gstreamer1-plugin-openh264 || true
         fi ;;
     debian)
         sudo apt-get update -q
@@ -73,9 +127,10 @@ install_deps() {
         # shellcheck disable=SC2086
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $p ;;
     suse)
+        # plugins-bad has the H.264 decoder, the libav plugin comes without one here
         sudo zypper -n install python3-gobject python3-gobject-cairo typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 libgtk4-layer-shell0 typelib-1_0-Gtk4LayerShell-1_0 \
-            typelib-1_0-Gst-1_0 gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugins-rs gstreamer-plugins-libav \
-            python3-python-xlib python3-i3ipc ;;
+            typelib-1_0-Gst-1_0 gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugins-bad gstreamer-plugins-rs \
+            gstreamer-plugins-libav python3-python-xlib python3-i3ipc ;;
     *)
         die "don't know how to install packages on '${PRETTY_NAME:-this system}'. Install by hand:
   PyGObject, GTK 4, gtk4-layer-shell, GStreamer (base, good, libav, gtk4 sink), python-xlib
@@ -130,7 +185,11 @@ EOF
 chmod +x "$BIN/mural"
 
 # the login-screen helper runs as root, so it lives where only root can change it
-sudo install -Dm755 "$src/data/mural-login-helper" "$src/data/sddm-xsetup" -t /usr/lib/mural
+if helpers_packaged; then
+    note "the login-screen helper comes from your distro's Mural package, leaving it alone"
+else
+    sudo install -Dm755 "$src/data/mural-login-helper" "$src/data/sddm-xsetup" -t "${HELPER%/*}"
+fi
 
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}
 install -Dm644 "$src/data/io.github.dork40.Mural.svg" "$DATA/icons/hicolor/scalable/apps/io.github.dork40.Mural.svg"
@@ -150,5 +209,46 @@ fi
 # -- check it runs ----------------------------------------------------------------------
 PYTHONPATH="$APP${PYTHONPATH:+:$PYTHONPATH}" /usr/bin/python3 -c 'import gi; gi.require_version("Gtk","4.0"); gi.require_version("Adw","1"); gi.require_version("Gst","1.0"); from gi.repository import Gtk, Adw, Gst; from mural import gl, render' \
     || die "a dependency is missing (see the error above)"
+
+# Most .mp4 files are H.264, and some distros leave its decoder out. Two grey frames of it show
+# whether this system can play them; looking for the plugin is not enough, it can be an empty stand-in.
+plays_h264() {
+    /usr/bin/python3 - 2>/dev/null <<'EOF'
+import base64, sys
+import gi
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+CLIP = ("AAAAAWdkAA2ssgKD9gIgAAADACAAAAeB4oVJAAAAAWjrw8siwAAAAWWIhAr//vZzfCVyWON5kvcs"
+        "vy6Ely/YgwfWgADFOgk56vm7uVFAEhAAApIeVhoJDSnEZHm6HQAAAAFBmjsQn/3xAAAf4A==")
+Gst.init(None)
+pipe = Gst.parse_launch("appsrc name=src caps=video/x-h264,stream-format=byte-stream,alignment=au,width=320,"
+                        "height=240,framerate=30/1 ! decodebin ! fakesink")
+pipe.set_state(Gst.State.PAUSED)
+src = pipe.get_by_name("src")
+src.emit("push-buffer", Gst.Buffer.new_wrapped(base64.b64decode(CLIP)))
+src.emit("end-of-stream")
+ok = pipe.get_state(10 * Gst.SECOND)[0] == Gst.StateChangeReturn.SUCCESS
+pipe.set_state(Gst.State.NULL)
+sys.exit(0 if ok else 1)
+EOF
+}
+if [[ -e /run/ostree-booted && ${1:-} != --no-deps ]]; then
+    :                                                 # the new packages only show up after a reboot
+elif ! plays_h264; then
+    say "Most .mp4 videos won't play yet: this system has no working H.264 decoder"
+    case $family in
+    suse)
+        note "openSUSE gets it from its own \"Open H.264 Codec\" repo, which may be switched off here. To get it:"
+        note "  sudo zypper modifyrepo --enable repo-openh264"
+        note "  sudo zypper install --from repo-openh264 libopenh264-8"
+        note "More about it: https://en.opensuse.org/OpenH264" ;;
+    fedora)
+        note "Fedora gets it from its \"fedora-cisco-openh264\" repo, which may be switched off here. To get it:"
+        note "  sudo dnf install --enablerepo=fedora-cisco-openh264 gstreamer1-plugin-openh264 openh264" ;;
+    *)
+        note "Look for your distro's GStreamer libav or openh264 plugin." ;;
+    esac
+    note "Everything else works without it: animated wallpapers, pictures and .webm videos."
+fi
 
 printf '\n%sMural is installed.%s Open it from your app menu to pick a wallpaper.\n' "$b" "$r"
