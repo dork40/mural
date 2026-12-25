@@ -72,7 +72,7 @@ def main():
             for name, handler, ptype in (("pause", lambda *_: self.pauser.set_manual(True), None),
                                          ("resume", lambda *_: self.pauser.set_manual(False), None),
                                          ("toggle", lambda *_: self.pauser.set_manual(not self.pauser.manual), None),
-                                         ("reload", lambda *_: self.reload(), None),
+                                         ("reload", lambda *_: self.reload(retry=True), None),
                                          ("snapshot", lambda *_: self.snapshot(), None),
                                          ("quit", lambda *_: self.shutdown(), None),
                                          ("external-pause",
@@ -217,17 +217,18 @@ def main():
                 return view
             return ImageView(wp.path)
 
-        def apply_wallpapers(self):
+        def apply_wallpapers(self, retry=False):
             for conn, win in list(self.windows.items()):
                 ref = config.wallpaper_for(self.cfg, conn)
                 wp = library.resolve(ref)
                 if wp is None:
                     log.warning("wallpaper %r not found on %s: using the default", ref, conn)
                     wp = library.resolve(config.DEFAULTS["wallpaper"])
-                if self.shown.get(conn) == wp.ref and win.view is not None:
+                failed = not win.get_visible()
+                if self.shown.get(conn) == wp.ref and win.view is not None and not (failed and retry):
                     continue
                 log.info("%s: %s (%s)", conn, wp.name, wp.kind)
-                if not win.get_visible():                # the last one failed: start with a fresh window
+                if failed:                               # start with a fresh window
                     win.close_wallpaper()
                     win = self.open_window(conn, win.monitor)
                 win.set_view(self.make_view(wp))
@@ -259,7 +260,9 @@ def main():
                     win.resume()
             self.write_status()
 
-        def reload(self):
+        def reload(self, retry=False):
+            """``retry``: someone asked for it (a click, `mural set`, a changed preference), so give a wallpaper
+            that failed another try. When only the config file changed, it stays as it is."""
             new = config.load()
             fps_changed = new["fps"] != self.cfg["fps"]
             colors_changed = new["colors"] != self.cfg["colors"]
@@ -270,7 +273,7 @@ def main():
                 for win in self.windows.values():
                     if isinstance(win.view, ShaderView):
                         win.view.set_fps(self.cfg["fps"])
-            self.apply_wallpapers()
+            self.apply_wallpapers(retry)
             if self.cfg.get("lock_screen"):
                 GLib.timeout_add(600, self._refresh_lock)   # let the new frame draw first
 

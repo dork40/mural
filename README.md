@@ -63,7 +63,7 @@ Mural on your login screen, switch it on again in the app afterwards.
 - The pause button freezes the wallpaper. The line under the wallpaper's name tells you
   if it paused by itself, and why.
 - If a video or picture can't be shown, that line says why, and you see your normal wallpaper until you pick
-  another one.
+  another one. Clicking the same one again gives it another try.
 - With more than one screen, click the screen in the picture first, then a wallpaper.
 - **Preferences** (in the menu): theme colours, the window's own colours, smoothness, when to pause, start with your
   desktop.
