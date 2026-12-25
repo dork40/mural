@@ -29,6 +29,6 @@ pkgbase = mural
 	optdepends = qt6-shadertools: animated wallpapers on the SDDM login screen
 	optdepends = qt6-multimedia: videos on the SDDM login screen
 	source = mural-0.4.0.tar.gz::https://github.com/dork40/mural/archive/refs/tags/v0.4.0.tar.gz
-	sha256sums = db0522a6aa4a770a753295af84a129b9dc466393fec94c68f2f1716945e410c1
+	sha256sums = 85a7bbb41e017551d604501c139c692a5f05fd0f6078ebac2f73d617404c3884
 
 pkgname = mural
