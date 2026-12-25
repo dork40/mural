@@ -25,7 +25,7 @@ Live wallpapers for Linux: animated wallpapers, videos and pictures, on your des
 
 ## Install
 
-One command for Arch, Fedora, Ubuntu, Debian and openSUSE (run it again to update):
+One command for Arch, Fedora, Ubuntu (24.04 or newer), Debian (13 or newer) and openSUSE (run it again to update):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/dork40/mural/main/install.sh | bash
@@ -89,6 +89,15 @@ This works where SDDM is the login screen (KDE, and most Arch and Hyprland setup
 Linux with Hyprland, Sway, i3, KDE Plasma, XFCE or GNOME (all tested). It should also work on
 niri, river, Wayfire, labwc, Openbox and other X11 desktops. On GNOME, Mural adds a small Shell
 extension, so log out and back in once after installing.
+
+Ubuntu 24.04, and what is built on it like Linux Mint 22, leaves out two things Mural likes to have:
+
+- No gtk4-layer-shell, so there Mural works on GNOME and on X11 desktops, but not on Hyprland, Sway or
+  KDE with Wayland.
+- No GTK 4 video sink for GStreamer. Mural versions after 0.4.0 play videos through GTK itself instead;
+  0.4.0 only shows animated wallpapers and pictures there.
+
+Ubuntu 25.04 and Debian 13 have both.
 
 ## How heavy is it?
 

@@ -309,12 +309,12 @@ class LoginPage(Gtk.Box):
         if wp is None:
             self.preview_frame.set_child(None)
             return
-        from .render import ImageView, ShaderView, VideoView
+        from .render import ImageView, ShaderView, video_view
         try:
             if wp.kind == "shader":
                 view = ShaderView(wp.path.read_text(), self.window.palette, fps=60)
             elif wp.kind == "video":
-                view = VideoView(wp.path)
+                view = video_view(wp.path)
             else:
                 view = ImageView(wp.path)
         except Exception:  # noqa: BLE001 - a broken file just shows no preview

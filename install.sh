@@ -97,6 +97,9 @@ for id in ${ID:-} ${ID_LIKE:-}; do
     esac
 done
 
+# the version apt would install, nothing when it can't
+apt_version() { LC_ALL=C apt-cache policy "$1" 2>/dev/null | awk '$1 == "Candidate:" && $2 != "(none)" {print $2}'; }
+
 install_deps() {
     case $family in
     arch)
@@ -117,13 +120,27 @@ install_deps() {
         fi ;;
     debian)
         sudo apt-get update -q
+        # with the older GTK of Debian 12 or Ubuntu 22.04 the window can't open
+        local gtk adw
+        gtk=$(apt_version gir1.2-gtk-4.0) adw=$(apt_version gir1.2-adw-1)
+        gtk=${gtk:-0} adw=${adw:-0}
+        if ! dpkg --compare-versions "$gtk" ge 4.12 || ! dpkg --compare-versions "$adw" ge 1.5; then
+            die "Mural needs GTK 4.12 and libadwaita 1.5, and ${PRETTY_NAME:-this system} has GTK ${gtk%%[+-]*} and libadwaita ${adw%%[+-]*}.
+  It works from Ubuntu 24.04 and Debian 13 on. Nothing was installed."
+        fi
         local p="python3 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
-                 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav gstreamer1.0-gtk4
+                 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
                  python3-xlib python3-i3ipc"
-        # layer-shell and VA-API decoding are newer packages: add them when the release has them
+        # not every release has these: add them when this one does
         for opt in libgtk4-layer-shell0 gir1.2-gtk4layershell-1.0 gstreamer1.0-plugins-bad; do
-            apt-cache show "$opt" >/dev/null 2>&1 && p+=" $opt"
+            [[ -n $(apt_version "$opt") ]] && p+=" $opt"
         done
+        # what shows the videos. Ubuntu 24.04 doesn't have the first one, GTK's own player does it there
+        if [[ -n $(apt_version gstreamer1.0-gtk4) ]]; then
+            p+=" gstreamer1.0-gtk4"
+        else
+            p+=" libgtk-4-media-gstreamer"
+        fi
         # shellcheck disable=SC2086
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $p ;;
     suse)
@@ -232,8 +249,32 @@ pipe.set_state(Gst.State.NULL)
 sys.exit(0 if ok else 1)
 EOF
 }
+
+# Asks the Mural that was just installed. 0.4.0 and older can't say, they only know GStreamer's GTK 4 sink.
+shows_videos() {
+    PYTHONPATH="$APP${PYTHONPATH:+:$PYTHONPATH}" /usr/bin/python3 - 2>/dev/null <<'EOF'
+import sys
+from mural import render
+if hasattr(render, "video_player"):
+    sys.exit(0 if render.video_player() else 1)
+render.init_gst(render.Gst)
+sys.exit(0 if render.Gst.ElementFactory.find("gtk4paintablesink") else 1)
+EOF
+}
+
+has_layer_shell() {
+    /usr/bin/python3 -c 'import gi; gi.require_version("Gtk4LayerShell", "1.0")' 2>/dev/null
+}
+
 if [[ -e /run/ostree-booted && ${1:-} != --no-deps ]]; then
     :                                                 # the new packages only show up after a reboot
+elif ! shows_videos; then
+    say "Video wallpapers won't play with this version of Mural on this system"
+    note "GStreamer's GTK 4 video sink is missing (gstreamer1.0-gtk4, gst-plugin-gtk4 or similar)."
+    if [[ $family == debian ]]; then
+        note "Ubuntu has it from 25.04 on, Debian from 13 on. Mural versions after 0.4.0 can also use libgtk-4-media-gstreamer."
+    fi
+    note "Everything else works without it: animated wallpapers and pictures."
 elif ! plays_h264; then
     say "Most .mp4 videos won't play yet: this system has no working H.264 decoder"
     case $family in
@@ -249,6 +290,11 @@ elif ! plays_h264; then
         note "Look for your distro's GStreamer libav or openh264 plugin." ;;
     esac
     note "Everything else works without it: animated wallpapers, pictures and .webm videos."
+fi
+if [[ ! -e /run/ostree-booted ]] && ! has_layer_shell; then
+    say "Mural works on GNOME and on X11 desktops here, but not on Hyprland, Sway or KDE with Wayland"
+    note "Those need gtk4-layer-shell, which isn't installed."
+    [[ $family != debian ]] || note "Ubuntu has it from 25.04 on, Debian from 13 on."
 fi
 
 printf '\n%sMural is installed.%s Open it from your app menu to pick a wallpaper.\n' "$b" "$r"

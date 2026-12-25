@@ -149,6 +149,8 @@ def stage_text(status, on):
     names, reasons = [], set()
     for st in screens.values():
         wp = library.resolve(st.get("wallpaper") or "")
+        if wp and wp.kind != "shader" and st.get("error"):
+            return wp.name, f"{st['error'].rstrip('.')}."
         if wp and wp.name not in names:
             names.append(wp.name)
         if st.get("paused"):
