@@ -98,10 +98,11 @@ class Desktop:
                 "XDG_CURRENT_DESKTOP": "", "MURAL_BACKEND": "x11", "PYTHONDONTWRITEBYTECODE": "1"}
         for var in ("CONFIG", "DATA", "STATE", "CACHE"):
             env[f"XDG_{var}_HOME"] = str(self.tmp / var.lower())
+        self.env = env
         self.log = open(self.tmp / "log", "w+")
         self.daemon = subprocess.Popen(
             ["xvfb-run", "-a", "-s", f"-screen 0 640x480x24 -wr -fbdir {self.tmp}", "dbus-run-session", "--",
-             sys.executable, "-m", "mural.daemon"],
+             "sh", "-c", 'echo "$DBUS_SESSION_BUS_ADDRESS" > "$HOME/bus"; exec "$0" -m mural.daemon', sys.executable],
             cwd=DRIVE.parent.parent, env=env, stdout=self.log, stderr=self.log, start_new_session=True)
         return self
 
@@ -114,6 +115,15 @@ class Desktop:
         new = self.config.with_suffix(".new")
         new.write_text(json.dumps({"wallpaper": f"file:{wallpaper}", "lock_screen": True}))
         new.replace(self.config)
+
+    def pick(self, wallpaper):
+        """`mural set`, which asks the wallpaper process for the same thing as a click in the window."""
+        env = self.env | {"DBUS_SESSION_BUS_ADDRESS": (self.tmp / "bus").read_text().strip()}
+        subprocess.run([sys.executable, "-m", "mural", "set", str(wallpaper)], cwd=DRIVE.parent.parent, env=env,
+                       check=True, capture_output=True, timeout=30)
+
+    def tries(self, wallpaper):
+        return (self.tmp / "log").read_text().count(f"can't show file:{wallpaper}")
 
     def pixel(self):
         """(red, green, blue) in the middle of the screen, out of the file Xvfb keeps it in (XWD)."""
@@ -180,3 +190,25 @@ def test_the_normal_wallpaper_shows_when_ours_cannot(tmp_path, name):
             assert not lock.exists() or first_pixel(lock) == red, "a black picture on the lock screen"
             desktop.show(good)
         desktop.wait(lambda: desktop.pixel() == red and not desktop.errors())
+
+
+@pytest.mark.parametrize("name", ["repaired.webm", "repaired.png"])
+def test_picking_a_failed_wallpaper_again_tries_it_again(tmp_path, name, silent_clip):
+    white, wallpaper = (255, 255, 255), tmp_path / name
+    wallpaper.write_text("neither a video nor a picture")
+    with Desktop(tmp_path, wallpaper) as desktop:
+        desktop.wait(desktop.errors)
+        desktop.wait(lambda: desktop.pixel() == white)
+        desktop.pick(wallpaper)                  # still broken: one more try, not one for every change it hears of
+        desktop.wait(lambda: desktop.tries(wallpaper) == 2)
+        time.sleep(1.5)
+        assert desktop.tries(wallpaper) == 2 and desktop.errors() and desktop.pixel() == white
+        if name.endswith(".png"):
+            picture(wallpaper, (255, 0, 0))
+        else:
+            shutil.copy(silent_clip, wallpaper)
+        desktop.show(wallpaper)                  # a changed setting alone doesn't bring it back
+        time.sleep(1.5)
+        assert desktop.tries(wallpaper) == 2 and desktop.errors()
+        desktop.pick(wallpaper)
+        desktop.wait(lambda: desktop.pixel() not in (white, (0, 0, 0)) and not desktop.errors())
