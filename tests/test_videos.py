@@ -44,8 +44,8 @@ def drive(clip, player, *more):
             "GST_DEBUG": "GST_ELEMENT_FACTORY:4", "GST_DEBUG_NO_COLOR": "1"}
     if player == "none":
         env["GTK_MEDIA"] = "none"
-    r = subprocess.run(["xvfb-run", "-a", sys.executable, str(DRIVE), player, str(clip), *more], env=env,
-                       capture_output=True, text=True, timeout=120)
+    r = subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 640x480x24", sys.executable, str(DRIVE), player,
+                        str(clip), *more], env=env, capture_output=True, text=True, timeout=120)
     if f"no {player} here" in r.stdout and not (os.environ.get("CI") and player == "gtk"):
         pytest.skip(f"this system has no {player} player")
     out = r.stdout + r.stderr                    # xvfb-run mixes the two
