@@ -144,10 +144,11 @@ install_deps() {
         # shellcheck disable=SC2086
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $p ;;
     suse)
-        # plugins-bad has the H.264 decoder, the libav plugin comes without one here
+        # plugins-bad has the H.264 decoder, the libav plugin comes without one here.
+        # glycin-loaders reads and writes the PNG thumbnails, and openSUSE's gdk-pixbuf doesn't ask for it
         sudo zypper -n install python3-gobject python3-gobject-cairo typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1 libgtk4-layer-shell0 typelib-1_0-Gtk4LayerShell-1_0 \
             typelib-1_0-Gst-1_0 gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugins-bad gstreamer-plugins-rs \
-            gstreamer-plugins-libav python3-python-xlib python3-i3ipc ;;
+            gstreamer-plugins-libav glycin-loaders python3-python-xlib python3-i3ipc ;;
     *)
         die "don't know how to install packages on '${PRETTY_NAME:-this system}'. Install by hand:
   PyGObject, GTK 4, gtk4-layer-shell, GStreamer (base, good, libav, gtk4 sink), python-xlib
