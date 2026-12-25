@@ -219,6 +219,7 @@ def _link(GL, vsrc, fsrc):
 
 
 NO_VIDEO_PLAYER = "Videos can't play here, GStreamer's GTK 4 video sink is missing (gst-plugin-gtk4 or gstreamer1.0-gtk4)"
+ONLY_SOUND = "This file has only sound in it, no video"
 
 
 def no_decoder(codec=""):
@@ -237,9 +238,16 @@ def missing_codec(msg):
     return (s.get_string("name") or "").removesuffix(" decoder")
 
 
-def lacking_codec(path, seconds=2):
-    """The codec of a file nothing here can decode, None when that isn't the trouble. For GTK's own player,
-    which doesn't pass the name on: from GStreamer 1.26 on it only says that a plug-in is missing."""
+def only_sound(msg):
+    """True when a bus message lists what is in a file, and there is no video."""
+    streams = msg.parse_stream_collection()
+    kinds = [streams.get_stream(i).get_stream_type() for i in range(streams.get_size())]
+    return bool(kinds) and not any(kind & Gst.StreamType.VIDEO for kind in kinds)
+
+
+def no_picture(path, seconds=2):
+    """Why a file has no picture here, None when that isn't the trouble. For GTK's own player, which doesn't
+    say: from GStreamer 1.26 on it only tells that a plug-in is missing."""
     play = Gst.ElementFactory.make("playbin3", None) or Gst.ElementFactory.make("playbin", None)
     if play is None:
         return None
@@ -247,16 +255,19 @@ def lacking_codec(path, seconds=2):
     play.set_property("flags", PLAY_FLAG_VIDEO)
     for kind in ("video", "audio"):
         play.set_property(f"{kind}-sink", Gst.ElementFactory.make("fakesink", None))
-    codec, bus, end = None, play.get_bus(), time.monotonic() + seconds
+    why, bus, end = None, play.get_bus(), time.monotonic() + seconds
     play.set_state(Gst.State.PAUSED)
-    while codec is None and (left := end - time.monotonic()) > 0:
+    while why is None and (left := end - time.monotonic()) > 0:
         msg = bus.timed_pop_filtered(int(left * Gst.SECOND), Gst.MessageType.ELEMENT | Gst.MessageType.ERROR
-                                     | Gst.MessageType.ASYNC_DONE)
-        if msg is None or msg.type != Gst.MessageType.ELEMENT:
+                                     | Gst.MessageType.STREAM_COLLECTION | Gst.MessageType.ASYNC_DONE)
+        if msg is None or msg.type in (Gst.MessageType.ERROR, Gst.MessageType.ASYNC_DONE):
             break
-        codec = missing_codec(msg)
+        if msg.type == Gst.MessageType.STREAM_COLLECTION:
+            why = ONLY_SOUND if only_sound(msg) else None
+        elif (codec := missing_codec(msg)) is not None:
+            why = no_decoder(codec)
     play.set_state(Gst.State.NULL)
-    return codec
+    return why
 
 
 def video_error(message, details=""):
@@ -291,7 +302,7 @@ class VideoView(Gtk.Picture):
         self.on_error = lambda: None        # called when it breaks later on
         self._want_playing = True
         self._looping = False
-        self._lacking = None                # the codec no decoder was found for
+        self._no_picture = None             # why there is none, as soon as that is known
         self.pipeline = Gst.ElementFactory.make("playbin3", None) or Gst.ElementFactory.make("playbin", None)
         sink = Gst.ElementFactory.make("gtk4paintablesink", None)
         if self.pipeline is None or sink is None:
@@ -299,6 +310,7 @@ class VideoView(Gtk.Picture):
             log.error(self.error)
             self.pipeline = None
             return
+        self._sink = sink
         paintable = sink.get_property("paintable")
         video_sink = sink
         if paintable.get_property("gl-context") is not None:   # zero-copy GL upload when available
@@ -328,21 +340,30 @@ class VideoView(Gtk.Picture):
 
     def _on_message(self, bus, msg):
         t = msg.type
-        if t == Gst.MessageType.ASYNC_DONE and not self._looping:
+        if (t == Gst.MessageType.ASYNC_DONE and self._no_picture
+                and not self._sink.get_static_pad("sink").has_current_caps()):
+            self._fail(self._no_picture, self._no_picture)   # with sound in an .mp4 no error may ever come
+        elif t == Gst.MessageType.ASYNC_DONE and not self._looping:
             self._looping = True
             self._seek_start(flush=True)                # segment seeks give a gap-free loop
         elif t == Gst.MessageType.SEGMENT_DONE:
             self._seek_start(flush=False)
         elif t == Gst.MessageType.EOS:                   # fallback if segment looping isn't honoured
             self._seek_start(flush=True)
-        elif t == Gst.MessageType.ELEMENT and self._lacking is None:
-            self._lacking = missing_codec(msg)           # the error itself comes later and doesn't name it
-        elif t == Gst.MessageType.ERROR:
+        elif t == Gst.MessageType.STREAM_COLLECTION and only_sound(msg):
+            self._no_picture = ONLY_SOUND
+        elif t == Gst.MessageType.ELEMENT and self._no_picture is None:
+            codec = missing_codec(msg)                   # the error itself comes later and doesn't name it
+            self._no_picture = None if codec is None else no_decoder(codec)
+        elif t == Gst.MessageType.ERROR and self.error is None:
             err, dbg = msg.parse_error()
-            self.error = video_error(err.message, dbg) if self._lacking is None else no_decoder(self._lacking)
-            log.error("video %s: %s (%s)", self.path, err.message, dbg)
-            self.pipeline.set_state(Gst.State.NULL)
-            self.on_error()
+            self._fail(self._no_picture or video_error(err.message, dbg), f"{err.message} ({dbg})")
+
+    def _fail(self, error, details):
+        self.error = error
+        log.error("video %s: %s", self.path, details)
+        self.pipeline.set_state(Gst.State.NULL)
+        self.on_error()
 
     def pause(self):
         self._want_playing = False
@@ -393,21 +414,20 @@ class MediaView(Gtk.Picture):
 
     def _on_error(self, media, _param):
         if media.get_error() is not None:
-            codec = lacking_codec(self.path)
-            self.error = video_error(media.get_error().message) if codec is None else no_decoder(codec)
+            self.error = no_picture(self.path) or video_error(media.get_error().message)
             log.error("video %s: %s", self.path, media.get_error().message)
             self.on_error()
 
     def _on_prepared(self, media, _param):
-        """With sound in the file, GTK plays just that when it can't decode the picture, and reports no error.
+        """With sound in the file, GTK plays just that when there is no picture to show, and reports no error.
         The size is known by now if there is a picture; has_video() alone says yes from GStreamer 1.26 on."""
         if not media.is_prepared() or media.get_intrinsic_width() or self.error is not None:
             return
-        codec = lacking_codec(self.path)
-        if codec is None and media.has_video():
+        why = no_picture(self.path)
+        if why is None and media.has_video():
             return
-        self.error = no_decoder(codec or "")
-        log.error("video %s: no decoder for the picture", self.path)
+        self.error = why or no_decoder()
+        log.error("video %s: %s", self.path, self.error)
         media.pause()
         self.on_error()
 
