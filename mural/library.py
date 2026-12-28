@@ -26,16 +26,26 @@ def kind_of(path):
     return None
 
 
+def read_shader(path):
+    """The source of a shader. Files from elsewhere aren't always UTF-8 (an accent in a comment)."""
+    data = Path(path).read_bytes()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def shader_name(path):
     """`// Name: Aurora` on one of the first lines, else the file name."""
     try:
-        with open(path, encoding="utf-8") as f:
-            for _ in range(5):
-                m = re.match(r"\s*//\s*name\s*:\s*(.+)", f.readline(), re.I)
-                if m:
-                    return m.group(1).strip()
+        lines = read_shader(path).splitlines()[:5]
     except OSError:
-        pass
+        lines = []
+    for line in lines:
+        m = re.match(r"\s*//\s*name\s*:\s*(.+)", line, re.I)
+        if m:
+            return m.group(1).strip()
     return pretty(path)
 
 

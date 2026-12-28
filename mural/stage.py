@@ -7,7 +7,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Graphene, Gtk  # noqa: E402
 
-from . import art, jobs, style, thumbs  # noqa: E402
+from . import art, jobs, library, style, thumbs  # noqa: E402
 
 log = logging.getLogger(__name__)
 
@@ -61,7 +61,7 @@ def make_preview(wp, palette, hover_on=None):
         return pic, None
     from .render import ShaderView
     try:
-        src = wp.path.read_text()
+        src = library.read_shader(wp.path)
     except OSError:
         return Gtk.Box(), None
     view = ShaderView(src, palette, fps=30)

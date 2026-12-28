@@ -206,7 +206,7 @@ def main():
         def make_view(self, wp):
             if wp.kind == "shader":
                 try:
-                    src = wp.path.read_text(encoding="utf-8")
+                    src = library.read_shader(wp.path)
                 except OSError as e:
                     log.error("cannot read %s: %s", wp.path, e)
                     src = "void main(){ fragColor = vec4(uBackground, 1.0); }"

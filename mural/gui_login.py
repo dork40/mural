@@ -312,7 +312,7 @@ class LoginPage(Gtk.Box):
         from .render import ImageView, ShaderView, video_view
         try:
             if wp.kind == "shader":
-                view = ShaderView(wp.path.read_text(), self.window.palette, fps=60)
+                view = ShaderView(library.read_shader(wp.path), self.window.palette, fps=60)
             elif wp.kind == "video":
                 view = video_view(wp.path)
             else:
