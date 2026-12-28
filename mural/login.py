@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import const
+from . import const, library
 
 THEME_NAME = "mural"
 THEMES_DIR = Path("/usr/share/sddm/themes")
@@ -188,7 +188,7 @@ def build_theme(wallpaper, palette, quality="balanced", dest=None):
     shutil.copytree(TEMPLATE_DIR, dest)
     extra = ""
     if wallpaper.kind == "shader":
-        err = compile_qt_shader(wallpaper.path.read_text(), dest / "background.frag.qsb")
+        err = compile_qt_shader(library.read_shader(wallpaper.path), dest / "background.frag.qsb")
         if err:
             raise RuntimeError(err)
     elif wallpaper.kind == "video":

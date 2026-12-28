@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from mural import config, library, palette
 
 
@@ -80,6 +82,17 @@ def test_user_shader_overrides_builtin(tmp_path):
     (tmp_path / "aurora.frag").write_text("// Name: My Aurora\nvoid main(){fragColor=vec4(1);}")
     wp = library.resolve("shader:aurora", user_dir=tmp_path)
     assert wp.name == "My Aurora" and not wp.builtin
+
+
+@pytest.mark.parametrize("encoding", ["latin-1", "utf-8", "utf-8-sig"])
+def test_shader_in_another_encoding(tmp_path, encoding):
+    """One such file used to stop the window, the wallpaper and `mural list`."""
+    source = "// Name: Caf\u00e9 Lights\r\nvoid main(){fragColor=vec4(1);}\r\n"
+    (tmp_path / "cafe.frag").write_bytes(source.encode(encoding))
+    names = {w.ref: w.name for w in library.list_all(user_dir=tmp_path, wallpapers_dir="/nonexistent")}
+    assert names["shader:cafe"] == "Caf\u00e9 Lights" and "shader:aurora" in names
+    wp = library.resolve("shader:cafe", user_dir=tmp_path)
+    assert library.read_shader(wp.path) == source.replace("\r\n", "\n")
 
 
 def test_resolve_files(tmp_path):
